@@ -4,15 +4,43 @@
  *  - ESA/Webb: picks up newly published images (only IDs not already stored).
  *  - Mondays: NASA Exoplanet Archive spectra (the ingest skips what it already has).
  * Protected by CRON_SECRET (Vercel sends it as a Bearer token).
+ *
+ * Cache: the refreshed tags are expired outright ({ expire: 0 }), not marked stale ("max"). With "max" the
+ * first visitor after the cron is served the old page while the new one renders in the background, and on a
+ * low-traffic site that first visitor is nearly everyone. Then the main pages are re-rendered right away
+ * (warm()), so that first visit is both fresh and fast.
  */
 import { revalidateTag } from "next/cache";
-import type { NextRequest } from "next/server";
+import { after, type NextRequest } from "next/server";
 import { db as getDb } from "@/lib/db";
 import { fetchImage, listTop100, saveGalleryImage } from "@/lib/ingest/esa";
 import { ingestPlanets, ingestSpectra } from "@/lib/ingest/exo";
 import { incremental, rebuildSkyCells } from "@/lib/ingest/mast";
 
 export const maxDuration = 300;
+
+/** Prerendered pages that read each tag. Dynamic ones (/archive, /api/*, gallery details) render on demand. */
+const PAGES_BY_TAG: Record<string, string[]> = {
+  mast: ["/", "/sky", "/api/sky", "/findings"],
+  gallery: ["/gallery", "/findings"],
+  exo: ["/worlds", "/findings"],
+};
+
+/** Request each page once so it re-renders now instead of on the next visit. */
+async function warm(origin: string, paths: string[]) {
+  // Next flushes the tag expiries in waitUntil, in parallel with after() callbacks: let them land first.
+  await new Promise((r) => setTimeout(r, 5_000));
+  for (const path of paths) {
+    const t = Date.now();
+    try {
+      const res = await fetch(origin + path, { cache: "no-store", signal: AbortSignal.timeout(60_000) });
+      await res.arrayBuffer();
+      console.log(`[cron] warmed ${path}: ${res.status} ${res.headers.get("x-vercel-cache") ?? res.headers.get("x-nextjs-cache") ?? ""} ${Date.now() - t}ms`);
+    } catch (e) {
+      console.log(`[cron] warming ${path} failed: ${(e as Error).message}`);
+    }
+  }
+}
 
 export async function GET(req: NextRequest) {
   const secret = process.env.CRON_SECRET;
@@ -23,12 +51,17 @@ export async function GET(req: NextRequest) {
   const log: string[] = [];
   const t0 = Date.now();
   const report: Record<string, unknown> = {};
+  const refreshed: string[] = [];
+  const expire = (tag: string) => {
+    revalidateTag(tag, { expire: 0 });
+    refreshed.push(tag);
+  };
 
   try {
     const rows = await incremental(db, 10, (s) => log.push(s));
     await rebuildSkyCells(db);
     report.mast = { rows };
-    revalidateTag("mast", "max");
+    expire("mast");
   } catch (e) {
     report.mastError = (e as Error).message;
   }
@@ -45,7 +78,7 @@ export async function GET(req: NextRequest) {
       added++;
     }
     report.gallery = { added };
-    if (added) revalidateTag("gallery", "max");
+    if (added) expire("gallery");
   } catch (e) {
     report.galleryError = (e as Error).message;
   }
@@ -55,7 +88,7 @@ export async function GET(req: NextRequest) {
       const s = await ingestSpectra(db, (m) => log.push(m));
       await ingestPlanets(db, (m) => log.push(m));
       report.exo = s;
-      revalidateTag("exo", "max");
+      expire("exo");
     } catch (e) {
       report.exoError = (e as Error).message;
     }
@@ -69,5 +102,12 @@ export async function GET(req: NextRequest) {
       note: JSON.stringify(report).slice(0, 2000),
     },
   });
-  return Response.json({ ok: true, seconds: Math.round((Date.now() - t0) / 1000), report, log: log.slice(-40) });
+
+  const pages = [...new Set(refreshed.flatMap((tag) => PAGES_BY_TAG[tag] ?? []))];
+  if (pages.length) {
+    // The public production domain (generated deployment URLs may sit behind Vercel Authentication).
+    const host = process.env.VERCEL_PROJECT_PRODUCTION_URL;
+    after(() => warm(host ? `https://${host}` : req.nextUrl.origin, pages));
+  }
+  return Response.json({ ok: true, seconds: Math.round((Date.now() - t0) / 1000), report, warming: pages, log: log.slice(-40) });
 }
