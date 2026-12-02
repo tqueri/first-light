@@ -3,7 +3,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
-import { ArrowLeft, ArrowRight, ArrowUpRight } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUpRight, Crosshair } from "lucide-react";
 import { CompareSlider } from "@/components/gallery/compare-slider";
 import { GalleryKeys } from "@/components/gallery/gallery-keys";
 import {
@@ -180,6 +180,13 @@ async function Detail({ params }: { params: Promise<{ id: string }> }) {
 
   const rawFrames = raw;
 
+  // The sky map frames the picture itself (?pic); ra/dec/fov is the fallback for pictures it doesn't draw.
+  const skyFov = fovParsed ? Math.max(0.03, (Math.max(fovParsed.wArcsec, fovParsed.hArcsec) / 3600) * 1.5) : 0.3;
+  const skyHref =
+    img.ra_deg != null && img.dec_deg != null
+      ? `/sky?pic=${encodeURIComponent(img.id)}&ra=${img.ra_deg.toFixed(4)}&dec=${img.dec_deg.toFixed(4)}&fov=${skyFov.toFixed(3)}`
+      : null;
+
   const partner = partners[0];
 
   const rows: [string, React.ReactNode][] = [];
@@ -222,9 +229,21 @@ async function Detail({ params }: { params: Promise<{ id: string }> }) {
             ) : (
               <span />
             )}
-            <span className="font-mono text-[10.5px] tracking-[0.16em] text-muted tabular-nums">
-              {pos + 1} / {index.length}
-              <span className="hidden lg:inline"> · ← → keys</span>
+            <span className="flex items-center gap-3">
+              {skyHref && (
+                <Link
+                  href={skyHref}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-xs text-fg-2 transition hover:border-gold hover:text-fg"
+                >
+                  <Crosshair className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">On the sky map</span>
+                  <span className="sm:hidden">Sky</span>
+                </Link>
+              )}
+              <span className="font-mono text-[10.5px] tracking-[0.16em] text-muted tabular-nums">
+                {pos + 1} / {index.length}
+                <span className="hidden lg:inline"> · ← → keys</span>
+              </span>
             </span>
             {next ? (
               <Link href={`/gallery/${next.id}`} className="group flex min-w-0 items-center justify-end gap-3" aria-label={`Next: ${cleanTitle(next.title).title}`}>
@@ -314,9 +333,9 @@ async function Detail({ params }: { params: Promise<{ id: string }> }) {
                 Original &amp; downloads on ESA/Webb
                 <ArrowUpRight className="h-4 w-4 text-muted transition group-hover:text-fg" />
               </a>
-              {img.ra_deg != null && img.dec_deg != null && (
+              {skyHref && (
                 <Link
-                  href={`/sky?ra=${img.ra_deg.toFixed(4)}&dec=${img.dec_deg.toFixed(4)}`}
+                  href={skyHref}
                   className="group flex items-center justify-between rounded-sm border border-line px-4 py-3 transition hover:border-line-2"
                 >
                   Locate on the sky map

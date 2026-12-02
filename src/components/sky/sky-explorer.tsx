@@ -1121,7 +1121,10 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
     const ra = Number(q.get("ra"));
     const dec = Number(q.get("dec"));
     const t = setTimeout(() => {
-      if (q.has("ra") && Number.isFinite(ra) && Number.isFinite(dec)) focus(ra, dec, Number(q.get("fov")) || 4);
+      // ?pic=<gallery id> frames that colour picture (from a gallery page); ?ra=&dec=&fov= is the fallback
+      const pic = q.get("pic") ? pictures.find((p) => p.id === q.get("pic")) : undefined;
+      if (pic) framePicture(pic);
+      else if (q.has("ra") && Number.isFinite(ra) && Number.isFinite(dec)) focus(ra, dec, Number(q.get("fov")) || 4);
       else flyTo(140, -45, 95);
       // ?new opens "What's new" (optionally ?new=visit|1|7|30 picks the window)
       if (q.has("new")) {
@@ -1139,7 +1142,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
       clearTimeout(t);
       window.removeEventListener("sky:focus", onFocus);
     };
-  }, [cells, flyTo]);
+  }, [cells, flyTo, pictures, framePicture]);
 
   /* ─── time-lapse ─── */
   const togglePlay = () => {
