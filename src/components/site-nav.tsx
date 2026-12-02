@@ -50,9 +50,9 @@ export function SiteNav() {
       )}
     >
       <nav className="mx-auto flex h-16 max-w-[1600px] items-center gap-8 px-5 md:px-8">
-        <Link href="/" className="group flex items-center gap-3" aria-label="First Light — home">
+        <Link href="/" className="group flex items-center gap-3" aria-label="deepframe — home">
           <MirrorLogo className="h-7 w-7 transition-transform duration-700 group-hover:rotate-[30deg]" />
-          <span className="font-mono text-[12px] tracking-[0.32em] text-fg">FIRST&nbsp;LIGHT</span>
+          <span className="font-mono text-[12px] tracking-[0.32em] text-fg">DEEPFRAME</span>
         </Link>
 
         <ul className="hidden items-center gap-1 lg:flex">

@@ -1,4 +1,4 @@
-// First Light: database schema (Prisma owns it; migrations live in prisma/migrations).
+// deepframe: database schema (Prisma owns it; migrations live in prisma/migrations).
 // Field names stay snake_case so they match the columns used by the analytical SQL in src/lib.
 
 generator client {

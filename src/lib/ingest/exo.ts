@@ -9,7 +9,7 @@ import { Prisma, type PrismaClient } from "@/generated/prisma/client";
 
 const HOST = "https://exoplanetarchive.ipac.caltech.edu";
 const TAP = `${HOST}/TAP/sync`;
-const UA = "FirstLight-WebbExplorer/1.0 (educational, non-commercial)";
+const UA = "deepframe-WebbExplorer/1.0 (educational, non-commercial)";
 
 export type SpectrumMeta = {
   pl_name: string;

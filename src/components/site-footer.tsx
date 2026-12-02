@@ -9,7 +9,7 @@ export function SiteFooter() {
         <div className="md:col-span-4">
           <div className="flex items-center gap-3">
             <MirrorLogo className="h-8 w-8" />
-            <span className="font-mono text-[12px] tracking-[0.32em]">FIRST&nbsp;LIGHT</span>
+            <span className="font-mono text-[12px] tracking-[0.32em]">DEEPFRAME</span>
           </div>
           <p className="mt-5 max-w-sm text-sm leading-relaxed text-muted">
             An independent explorer built on the public data of the James Webb Space Telescope. Not affiliated with
@@ -77,6 +77,14 @@ export function SiteFooter() {
       <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-4 px-5 py-6 font-mono text-[10px] tracking-[0.2em] text-dim uppercase md:px-8">
         <span>Webb · Sun–Earth L2 · 1.5 million km from Earth</span>
         <span>Data refreshed daily from public archives</span>
+        <a
+          href="https://studiogarden.ca"
+          target="_blank"
+          rel="noreferrer"
+          className="link-underline normal-case text-fg-2 hover:text-fg"
+        >
+          site by studiogarden
+        </a>
       </div>
     </footer>
   );

@@ -6,7 +6,7 @@ import { parse, type HTMLElement } from "node-html-parser";
 import type { PrismaClient } from "@/generated/prisma/client";
 
 const BASE = "https://esawebb.org";
-const UA = "FirstLight-WebbExplorer/1.0 (educational, non-commercial)";
+const UA = "deepframe-WebbExplorer/1.0 (educational, non-commercial)";
 
 export type EsaFilter = { color: string; band: string; label: string | null; wavelength: string; instrument: string };
 export type EsaImage = {

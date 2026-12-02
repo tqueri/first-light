@@ -480,10 +480,10 @@ export function LabStudio({ datasets }: { datasets: LabDataset[] }) {
     if (!comp) return;
     setExporting(true);
     try {
-      const blob = await comp.exportPNG(layers, global, `Raw data: NASA/ESA/CSA/STScI via MAST · ${ds.target} · composited with First Light`);
+      const blob = await comp.exportPNG(layers, global, `Raw data: NASA/ESA/CSA/STScI via MAST · ${ds.target} · composited with deepframe`);
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = `first-light-${ds.slug}.png`;
+      a.download = `deepframe-${ds.slug}.png`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     } finally {

@@ -225,7 +225,7 @@ export default async function Home() {
         <div className="mx-auto max-w-[1600px] px-5 py-28 md:px-8 md:py-36">
           <div className="flex flex-wrap items-end justify-between gap-8">
             <Reveal>
-              <p className="eyebrow">Only on First Light</p>
+              <p className="eyebrow">Only on deepframe</p>
               <h2 className="display mt-6 max-w-[20ch] text-[clamp(2.2rem,4.6vw,4.5rem)]">
                 What you only see when you read the whole archive at once.
               </h2>

@@ -10,8 +10,8 @@ const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"]
 export const metadata: Metadata = {
   metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000"),
   title: {
-    default: "First Light — The universe through Webb's eyes",
-    template: "%s · First Light",
+    default: "deepframe — The universe through Webb's eyes",
+    template: "%s · deepframe",
   },
   description:
     "An interactive explorer built on the public data of the James Webb Space Telescope: every observation on the real sky, the flagship images at full resolution, raw frames you can colour yourself, and the cosmology behind the first galaxies.",

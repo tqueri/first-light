@@ -122,7 +122,7 @@ export default async function FindingsPage() {
       <section className="relative overflow-hidden">
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_70%_20%,rgba(242,196,109,0.10),transparent_55%)]" />
         <div className="relative mx-auto max-w-[1600px] px-5 pb-20 pt-36 md:px-8 md:pt-44">
-          <p className="eyebrow animate-fade-up">Only on First Light · original analysis</p>
+          <p className="eyebrow animate-fade-up">Only on deepframe · original analysis</p>
           <h1 className="display mt-6 max-w-[16ch] animate-fade-up text-[clamp(3rem,8vw,8.5rem)] [animation-delay:150ms]">
             What the archive says when you read <span className="text-gradient-gold">all of it</span>.
           </h1>

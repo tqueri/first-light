@@ -6,10 +6,10 @@ import { Prisma, PrismaClient } from "@/generated/prisma/client";
  * POSTGRES_URL comes from .env locally (the embedded Postgres booted by `pnpm dev`)
  * and from the project's environment variables on Vercel.
  */
-const g = globalThis as unknown as { __firstLightPrisma?: PrismaClient };
+const g = globalThis as unknown as { __deepframePrisma?: PrismaClient };
 
 export function db(): PrismaClient {
-  if (!g.__firstLightPrisma) {
+  if (!g.__deepframePrisma) {
     const connectionString = process.env.POSTGRES_URL;
     if (!connectionString) {
       throw new Error(
@@ -19,11 +19,11 @@ export function db(): PrismaClient {
     // NB: @prisma/adapter-pg assumes UTC sessions (it replaces the offset of every timestamptz it reads
     // with +00:00). Hosted Postgres defaults to UTC; migration 2_utc_timezone and the embedded server's
     // `timezone=UTC` flag make sure ours does too, otherwise every date would silently shift by hours.
-    g.__firstLightPrisma = new PrismaClient({
+    g.__deepframePrisma = new PrismaClient({
       adapter: new PrismaPg({ connectionString, max: 6, idleTimeoutMillis: 10_000 }),
     });
   }
-  return g.__firstLightPrisma;
+  return g.__deepframePrisma;
 }
 
 /**

@@ -1,4 +1,4 @@
-# First Light
+# deepframe
 
 An interactive explorer built on the **public data of the James Webb Space Telescope**.
 Next.js 16 (App Router, Cache Components) · React 19 · Tailwind 4 · Postgres · three.js.
