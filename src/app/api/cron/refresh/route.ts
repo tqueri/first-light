@@ -3,6 +3,7 @@
  *  - MAST: upserts every public product released in the last 10 days, rebuilds the sky cells.
  *  - ESA/Webb: picks up newly published images (only IDs not already stored).
  *  - Mondays: NASA Exoplanet Archive spectra (the ingest skips what it already has).
+ *  - Plain-English captions for new programmes, when ANTHROPIC_API_KEY is set (src/lib/captions.ts).
  * Protected by CRON_SECRET (Vercel sends it as a Bearer token).
  *
  * Cache: the refreshed tags are expired outright ({ expire: 0 }), not marked stale ("max"). With "max" the
@@ -12,6 +13,7 @@
  */
 import { revalidateTag } from "next/cache";
 import { after, type NextRequest } from "next/server";
+import { writeCaptions } from "@/lib/captions";
 import { db as getDb } from "@/lib/db";
 import { fetchImage, listTop100, saveGalleryImage } from "@/lib/ingest/esa";
 import { ingestPlanets, ingestSpectra } from "@/lib/ingest/exo";
@@ -22,7 +24,7 @@ export const maxDuration = 300;
 /** Prerendered pages that read each tag. Dynamic ones (/archive, /api/*, gallery details) render on demand. */
 const PAGES_BY_TAG: Record<string, string[]> = {
   mast: ["/", "/sky", "/api/sky", "/findings"],
-  gallery: ["/gallery", "/findings"],
+  gallery: ["/gallery", "/findings", "/api/sky"],
   exo: ["/worlds", "/findings"],
 };
 
@@ -53,6 +55,7 @@ export async function GET(req: NextRequest) {
   const report: Record<string, unknown> = {};
   const refreshed: string[] = [];
   const expire = (tag: string) => {
+    if (refreshed.includes(tag)) return;
     revalidateTag(tag, { expire: 0 });
     refreshed.push(tag);
   };
@@ -91,6 +94,19 @@ export async function GET(req: NextRequest) {
       expire("exo");
     } catch (e) {
       report.exoError = (e as Error).message;
+    }
+  }
+
+  // Plain-English captions for new programmes (only when ANTHROPIC_API_KEY is set; a few per run).
+  if (Date.now() - t0 < 230_000) {
+    try {
+      const captions = await writeCaptions(db, { max: 20, log: (m) => log.push(m) });
+      if (captions) {
+        report.captions = captions;
+        if (captions.written) expire("mast");
+      }
+    } catch (e) {
+      report.captionsError = (e as Error).message;
     }
   }
 

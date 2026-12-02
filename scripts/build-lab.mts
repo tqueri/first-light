@@ -15,12 +15,12 @@ import path from "node:path";
 import sharp from "sharp";
 import { db } from "../src/lib/db.ts";
 import { ESA_COLORS, PIVOT_UM } from "../src/lib/lab/filters.ts";
+import { INVALID, maxRect, outsideMask } from "../src/lib/frames/mask.ts";
 
 const ROOT = process.cwd();
 const CACHE = path.join(ROOT, ".cache", "lab");
 const OUT = path.join(ROOT, "public", "lab");
 const MAX_W = 2400;
-const INVALID = 250; // MAST previews paint "no data" white; saturated cores are also ≥250
 
 type DatasetDef = {
   slug: string;
@@ -434,52 +434,6 @@ function residual(ref: Img, warped: Img) {
   if (P.length === 0) return { rms: NaN, n: 0 };
   const d = P.map((p, i) => Math.hypot(Q[i][0] - p[0], Q[i][1] - p[1]));
   return { rms: Math.sqrt(d.reduce((s, v) => s + v * v, 0) / d.length), max: Math.max(...d), n: P.length };
-}
-
-/** Pixels connected to the border through "no data" (white) — the outside of the mosaic footprint. */
-function outsideMask(u8: Uint8Array, w: number, h: number, k = 4) {
-  const W = Math.floor(w / k), H = Math.floor(h / k);
-  const white = new Uint8Array(W * H);
-  for (let y = 0; y < H; y++)
-    for (let x = 0; x < W; x++) {
-      let n = 0;
-      for (let j = 0; j < k; j++) for (let i = 0; i < k; i++) if (u8[(y * k + j) * w + x * k + i] >= INVALID) n++;
-      white[y * W + x] = n >= (k * k) / 2 ? 1 : 0;
-    }
-  const out = new Uint8Array(W * H);
-  const stack: number[] = [];
-  const push = (i: number) => { if (white[i] && !out[i]) { out[i] = 1; stack.push(i); } };
-  for (let x = 0; x < W; x++) { push(x); push((H - 1) * W + x); }
-  for (let y = 0; y < H; y++) { push(y * W); push(y * W + W - 1); }
-  while (stack.length) {
-    const i = stack.pop()!, x = i % W, y = (i / W) | 0;
-    if (x > 0) push(i - 1);
-    if (x < W - 1) push(i + 1);
-    if (y > 0) push(i - W);
-    if (y < H - 1) push(i + W);
-  }
-  return { out, W, H, k };
-}
-
-/** Largest axis-aligned rectangle of zeros in a binary grid (histogram method). */
-function maxRect(bad: Uint8Array, W: number, H: number) {
-  const hgt = new Int32Array(W);
-  let best = { area: 0, x: 0, y: 0, w: W, h: H };
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) hgt[x] = bad[y * W + x] ? 0 : hgt[x] + 1;
-    const st: number[] = [];
-    for (let x = 0; x <= W; x++) {
-      const cur = x === W ? 0 : hgt[x];
-      while (st.length && hgt[st[st.length - 1]] >= cur) {
-        const top = st.pop()!;
-        const left = st.length ? st[st.length - 1] + 1 : 0;
-        const area = hgt[top] * (x - left);
-        if (area > best.area) best = { area, x: left, y: y - hgt[top] + 1, w: x - left, h: hgt[top] };
-      }
-      st.push(x);
-    }
-  }
-  return best;
 }
 
 /* ───────────────────────── main ───────────────────────── */

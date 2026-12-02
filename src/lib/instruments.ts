@@ -14,6 +14,10 @@ export function instrumentOf(name: string | null | undefined): Instrument {
   return INSTRUMENTS.find((i) => n.startsWith(i.key)) ?? INSTRUMENTS[4];
 }
 
+/** Plain-language light band of an instrument, for labels aimed at non-specialists. */
+export const bandOf = (name: string | null | undefined) =>
+  instrumentOf(name).key === "MIRI" ? "Mid-infrared" : "Near-infrared";
+
 /**
  * Chart-mark variants of the brand hues, validated (dataviz validate_palette.js,
  * dark mode, surface #030407): lightness band, chroma, CVD and contrast all pass.

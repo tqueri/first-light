@@ -2,6 +2,7 @@ import { cacheLife, cacheTag } from "next/cache";
 import { db, sql } from "./db";
 
 export { INSTRUMENTS, instrumentOf } from "./instruments";
+import { kindOf } from "./kinds";
 import { displayTarget } from "./sky-math";
 
 export type Stats = {
@@ -71,26 +72,37 @@ export type ArchiveImage = {
   dec: number | null;
 };
 
+export type LatestImage = ArchiveImage & {
+  /** plain object type (src/lib/kinds.ts) */
+  kind: string | null;
+  /** AI-written description of the programme, if one exists */
+  caption: string | null;
+};
+
 /** Most recently released image products, one per target. */
-export async function getLatestImages(limit = 12): Promise<ArchiveImage[]> {
+export async function getLatestImages(limit = 12): Promise<LatestImage[]> {
   "use cache";
   cacheLife("hours");
   cacheTag("mast");
-  return sql<ArchiveImage>(
-    `select * from (
+  const rows = await sql<ArchiveImage & { target_class: string | null; caption: string | null }>(
+    `select s.*, n.caption from (
        select distinct on (proposal_id, lower(target_name))
-         obsid::text, obs_id, target_name, instrument, filters, t_min, release_mjd, proposal_id, proposal_pi, title,
-         jpeg_url, ra, dec
+         obsid::text, obs_id, target_name, target_class, instrument, filters, t_min, release_mjd, proposal_id,
+         proposal_pi, title, jpeg_url, ra, dec
        from products
        where product_type = 'image' and jpeg_url is not null
          and release_mjd < extract(epoch from now()) / 86400 + 40587
          and release_mjd > extract(epoch from now()) / 86400 + 40587 - 120
+         -- calibration pointings (sky background, detector checks) are not much to look at
+         and coalesce(proposal_type, '') <> 'CAL' and coalesce(target_class, '') not ilike 'calibrat%'
        order by proposal_id, lower(target_name), em_max desc nulls last
      ) s
-     order by release_mjd desc, t_min desc
+     left join program_notes n on n.proposal_id = s.proposal_id
+     order by s.release_mjd desc, s.t_min desc
      limit $1`,
     [limit],
   );
+  return rows.map(({ target_class, ...r }) => ({ ...r, kind: kindOf(target_class) }));
 }
 
 export type InstrumentShare = { instrument: string; n: number };
@@ -214,6 +226,24 @@ export type SkyNew = {
   jpeg: string | null;
   title: string | null;
   pi: string | null;
+  /** plain object type from MAST (src/lib/kinds.ts) */
+  kind: string | null;
+  /** AI-written one-sentence description of the programme, when there is one (src/lib/captions.ts) */
+  caption: string | null;
+};
+
+/** An ESA/Webb colour picture placed on the sky at its true position, size and orientation. */
+export type SkyPicture = {
+  id: string;
+  title: string;
+  credit: string | null;
+  ra: number;
+  dec: number;
+  /** angular width and height, degrees */
+  w: number;
+  h: number;
+  /** degrees north is rotated counter-clockwise ("left") from the image's vertical */
+  rot: number;
 };
 
 export type SkyPayload = {
@@ -223,8 +253,37 @@ export type SkyPayload = {
   /** What reached the site in the last 30 days, newest first. In the same payload as `cells` because the
    *  cron rebuilds sky_cells and renumbers the ids every run. */
   news: SkyNew[];
+  pictures: SkyPicture[];
   generatedAt: string;
 };
+
+/** Gallery images that can be placed on the sky: Webb pictures (not Hubble-only), no annotated versions. */
+async function getSkyPictures(): Promise<SkyPicture[]> {
+  const rows = await sql<{
+    id: string; title: string; credit: string | null; ra_deg: number; dec_deg: number; fov: string; orientation: string;
+    width: number | null; height: number | null;
+  }>(
+    `select id, title, credit, ra_deg, dec_deg, fov, orientation, width, height from gallery_images
+     where ${GALLERY_WHERE} and ra_deg is not null and dec_deg is not null and fov is not null and orientation is not null
+     order by rank`,
+  );
+  const out: SkyPicture[] = [];
+  for (const r of rows) {
+    if (/hubble/i.test(r.title) && !/webb/i.test(r.title)) continue;
+    if (/annotated|compass|label|comparison|crop/i.test(r.title)) continue;
+    const f = /([\d.]+)\s*x\s*([\d.]+)\s*(arcmin|arcsec|deg)/i.exec(r.fov);
+    const o = /north is\s*([\d.]+)\s*°?\s*(left|right)/i.exec(r.orientation);
+    if (!f || !o) continue;
+    const unit = /arcmin/i.test(f[3]) ? 1 / 60 : /arcsec/i.test(f[3]) ? 1 / 3600 : 1;
+    let w = Number(f[1]) * unit;
+    let h = Number(f[2]) * unit;
+    // "w x h" should follow the pixel aspect; swap if ESA listed it the other way round
+    if (r.width && r.height && (w > h) !== (r.width > r.height) && Math.abs(r.width / r.height - 1) > 0.1) [w, h] = [h, w];
+    if (!(w > 0 && h > 0 && w < 5 && h < 5)) continue;
+    out.push({ id: r.id, title: r.title, credit: r.credit, ra: r.ra_deg, dec: r.dec_deg, w, h, rot: (o[2].toLowerCase() === "left" ? 1 : -1) * Number(o[1]) });
+  }
+  return out;
+}
 
 const NEW_DAYS = 30;
 
@@ -243,6 +302,7 @@ async function getSkyNews(): Promise<SkyNew[]> {
     pid: number | null; names: string[]; moving: boolean; seen: number; released: number | null; n: number;
     n_img: number; n_spec: number; n_cube: number; n_ts: number; mask: number; cell: number | null; cells: number[] | null;
     ra: number | null; dec: number | null; jpeg: string | null; title: string | null; pi: string | null;
+    tclass: string | null; caption: string | null;
   }>(`
     with p as (
       select *, coalesce(first_seen, to_timestamp((release_mjd - 40587) * 86400)) as seen,
@@ -252,8 +312,9 @@ async function getSkyNews(): Promise<SkyNew[]> {
         and coalesce(first_seen, to_timestamp((release_mjd - 40587) * 86400)) > now() - make_interval(days => $1)
     ), b as (
       -- same binning as rebuildSkyCells()
-      select p.*, s.id as cell
-      from p left join sky_cells s
+      select p.*, s.id as cell, n.caption
+      from p left join program_notes n on n.proposal_id = p.proposal_id
+      left join sky_cells s
         on s.dec_bin = p.dec_bin
        and s.ra_bin = floor(p.ra * greatest(cos(radians(-90 + (p.dec_bin + 0.5) * 0.2)), 0.01) / 0.2)::int
     )
@@ -278,7 +339,9 @@ async function getSkyNews(): Promise<SkyNew[]> {
       (array_agg(jpeg_url order by product_type = 'image' desc, em_max desc nulls last)
         filter (where jpeg_url is not null))[1] as jpeg,
       max(title) as title,
-      max(proposal_pi) as pi
+      max(proposal_pi) as pi,
+      mode() within group (order by target_class) as tclass,
+      max(caption) as caption
     from b
     group by proposal_id, moving, case when moving then '' else lower(target_name) end, date_trunc('day', seen)
     order by max(seen) desc, count(*) desc
@@ -302,20 +365,23 @@ async function getSkyNews(): Promise<SkyNew[]> {
     jpeg: r.jpeg,
     title: r.title,
     pi: r.pi,
+    kind: kindOf(r.tclass),
+    caption: r.caption,
   }));
 }
 
 export async function getSkyPayload(): Promise<SkyPayload> {
   "use cache";
   cacheLife("hours");
-  cacheTag("mast");
-  const [rows, news] = await Promise.all([
+  cacheTag("mast", "gallery");
+  const [rows, news, pictures] = await Promise.all([
     sql<{
       id: number; ra: number; dec: number; n_products: number; n_image: number; n_spectrum: number; n_cube: number;
       n_timeseries: number; inst_mask: number; first_mjd: number | null; last_mjd: number | null; n_programs: number;
       target: string | null;
     }>(`select * from sky_cells order by first_mjd nulls last`),
     getSkyNews(),
+    getSkyPictures(),
   ]);
   const r3 = (n: number) => Math.round(n * 1000) / 1000;
   const r1 = (n: number | null) => (n == null ? 0 : Math.round(n * 10) / 10);
@@ -324,6 +390,7 @@ export async function getSkyPayload(): Promise<SkyPayload> {
       c.inst_mask, r1(c.first_mjd), r1(c.last_mjd), c.n_programs]),
     targets: rows.map((c) => displayTarget(c.ra, c.dec, c.target)),
     news,
+    pictures,
     generatedAt: new Date().toISOString(),
   };
 }
@@ -333,7 +400,7 @@ export type CellDetail = {
   ra: number;
   dec: number;
   targets: { name: string; n: number; instruments: string[] }[];
-  programs: { id: number; title: string | null; pi: string | null; type: string | null; n: number }[];
+  programs: { id: number; title: string | null; pi: string | null; type: string | null; n: number; caption: string | null }[];
   images: ArchiveImage[];
   byType: { type: string; n: number }[];
   byInstrument: { instrument: string; n: number }[];
@@ -360,9 +427,11 @@ export async function getCellDetail(id: number): Promise<CellDetail | null> {
       `select coalesce(target_name, 'Unnamed') as name, count(*)::int as n,
               array_agg(distinct split_part(instrument, '/', 1)) as instruments
        from products where ${inCell} group by 1 order by 2 desc limit 8`, args),
-    sql<{ id: number; title: string | null; pi: string | null; type: string | null; n: number }>(
-      `select proposal_id as id, max(title) as title, max(proposal_pi) as pi, max(proposal_type) as type, count(*)::int as n
-       from products where ${inCell} group by proposal_id order by 5 desc limit 6`, args),
+    sql<{ id: number; title: string | null; pi: string | null; type: string | null; n: number; caption: string | null }>(
+      `select g.*, n.caption from (
+         select proposal_id as id, max(title) as title, max(proposal_pi) as pi, max(proposal_type) as type, count(*)::int as n
+         from products where ${inCell} group by proposal_id order by 5 desc limit 6
+       ) g left join program_notes n on n.proposal_id = g.id order by g.n desc`, args),
     sql<ArchiveImage>(
       `select * from (select distinct on (filters, split_part(instrument, '/', 1))
           obsid::text, obs_id, target_name, instrument, filters, t_min, release_mjd, proposal_id, proposal_pi, title, jpeg_url, ra, dec

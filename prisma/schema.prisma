@@ -13,6 +13,17 @@ datasource db {
 /// One row per public, calibrated (level 3) JWST science product from MAST/CAOM.
 /// A product is not an "observation": NIRSpec MOS yields one spectrum per source,
 /// NIRCam one mosaic per filter, etc.
+/// One-sentence plain-English description of an observing programme, written by an AI model from its
+/// title, targets and object types (src/lib/captions.ts). Shown labelled as AI-written.
+model ProgramNote {
+  proposal_id Int      @id
+  caption     String
+  model       String
+  created_at  DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("program_notes")
+}
+
 model Product {
   obsid         BigInt   @id
   obs_id        String

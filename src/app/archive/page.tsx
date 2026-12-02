@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { ARCHIVE_PAGE_SIZE, getStats, searchArchive, type ArchiveQuery } from "@/lib/data";
 import { fmtInt, fmtMjd, prettyTarget } from "@/lib/format";
-import { mastFile, mastSearch } from "@/lib/images";
+import { frameUrl, mastFile, mastSearch } from "@/lib/images";
 import { CHART_TYPE, INSTRUMENTS, instrumentOf, TYPE_LABEL } from "@/lib/instruments";
 import { decToDms, raToHms } from "@/lib/sky-math";
 
@@ -185,9 +185,18 @@ async function ArchiveResults({ searchParams }: { searchParams: SP }) {
                 return (
                   <li key={r.obsid} className="group grid grid-cols-[72px_1fr] gap-4 py-4 md:grid-cols-[88px_1fr_auto]">
                     <div className="relative h-[72px] w-[72px] overflow-hidden rounded-sm border border-line bg-ink-2 md:h-[88px] md:w-[88px]">
-                      {r.jpeg_url ? (
+                      {r.jpeg_url && r.product_type === "image" ? (
                         <Image
-                          // MAST's own 128 px quick-look thumbnail (~3 KB): served directly, no optimizer pass.
+                          // Built from MAST's 128 px quick-look thumbnail: edges trimmed, tinted by wavelength.
+                          src={frameUrl({ id: r.obs_id }, 192)}
+                          alt=""
+                          fill
+                          unoptimized
+                          className="object-cover transition duration-500 group-hover:scale-110"
+                        />
+                      ) : r.jpeg_url ? (
+                        <Image
+                          // Spectra and cubes: MAST's own quick-look thumbnail, as is.
                           src={mastFile(r.jpeg_url.replace(/\.jpg$/, "_thumb.jpg"))}
                           alt=""
                           fill

@@ -7,7 +7,8 @@ import { Starfield } from "@/components/starfield";
 import { AGE_NOW_GYR, OBSERVABLE_RADIUS_GLY, lookbackGyr, RECORD_GALAXIES } from "@/lib/cosmology";
 import { getLatestImages, getStats, instrumentOf } from "@/lib/data";
 import { getCoverageFinding, getSecrecyFinding, getSunFinding } from "@/lib/findings";
-import { esaImage, mastFile } from "@/lib/images";
+import { esaImage, frameUrl, mastFile, obsGroup } from "@/lib/images";
+import { bandOf } from "@/lib/instruments";
 import { fmtInt, fmtMjd, prettyTarget } from "@/lib/format";
 import { NAV } from "@/lib/nav";
 
@@ -315,8 +316,9 @@ export default async function Home() {
                 <p className="eyebrow">Just released</p>
                 <h2 className="display mt-5 text-[clamp(2rem,3.6vw,3.4rem)]">Fresh off the telescope.</h2>
                 <p className="mt-4 max-w-xl text-[15px] text-muted">
-                  The newest public image products in MAST: unprocessed single-filter frames, exactly as the pipeline
-                  produced them. Most of them have never appeared in a press release.
+                  The newest Webb pictures to become public, straight from the archive. When Webb looked at a target
+                  through several filters, we line them up and colour them automatically: shortest wavelengths blue,
+                  longest red. Most of these have never been in a press release.
                 </p>
               </Reveal>
               <Link href="/archive" className="link-underline font-mono text-xs tracking-[0.2em] text-fg-2 uppercase">
@@ -330,25 +332,33 @@ export default async function Home() {
                   <figure key={p.obsid} className="group w-[280px] shrink-0 snap-start">
                     <div className="relative aspect-square overflow-hidden rounded-sm border border-line bg-ink-2">
                       <Image
-                        src={mastFile(p.jpeg_url!)}
-                        alt={`Raw ${inst.label} ${p.filters ?? ""} frame of ${prettyTarget(p.target_name)}`}
+                        src={frameUrl({ obs: obsGroup(p.obs_id) }, 768)}
+                        alt={`Webb ${bandOf(p.instrument).toLowerCase()} image of ${prettyTarget(p.target_name)}, coloured automatically`}
                         fill
-                        sizes="280px"
-                        quality={60}
-                        className="object-cover grayscale transition duration-700 group-hover:scale-105"
+                        unoptimized
+                        className="object-cover transition duration-700 group-hover:scale-105"
                       />
                       <span
                         className="absolute left-3 top-3 rounded-full px-2 py-0.5 font-mono text-[9.5px] tracking-wider text-ink"
                         style={{ background: inst.color }}
+                        title={`${inst.label} · ${p.filters ?? ""}`}
                       >
-                        {inst.label} · {p.filters}
+                        {bandOf(p.instrument)}
                       </span>
                     </div>
                     <figcaption className="mt-3">
                       <p className="truncate text-sm">{prettyTarget(p.target_name)}</p>
-                      <p className="mt-1 truncate font-mono text-[10.5px] text-muted">
-                        PID {p.proposal_id} · public {fmtMjd(p.release_mjd)}
+                      <p className="mt-1 truncate font-mono text-[10.5px] text-muted" title={`Programme ${p.proposal_id}`}>
+                        {p.kind ? `${p.kind} · ` : ""}public {fmtMjd(p.release_mjd)}
                       </p>
+                      {p.caption && (
+                        <p className="mt-2 line-clamp-3 text-[12.5px] leading-snug text-fg-2">
+                          {p.caption}
+                          <span className="ml-1 font-mono text-[9px] text-dim" title="Written by AI from the programme's description">
+                            AI
+                          </span>
+                        </p>
+                      )}
                     </figcaption>
                   </figure>
                 );

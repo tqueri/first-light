@@ -23,7 +23,7 @@ import { snapshot, zForLookback } from "@/lib/cosmology";
 import { getGalleryImage, instrumentOf, type GalleryImage } from "@/lib/data";
 import { getComparisonPartners, getGalleryIndex, getRawFramesNear } from "@/lib/data-gallery";
 import { fmtDate, fmtMjd, prettyTarget } from "@/lib/format";
-import { esaImage, esaPage, mastFile, mastSearch } from "@/lib/images";
+import { esaImage, esaPage, frameUrl, mastSearch } from "@/lib/images";
 
 export async function generateStaticParams() {
   const index = await getGalleryIndex();
@@ -393,9 +393,9 @@ async function Detail({ params }: { params: Promise<{ id: string }> }) {
                 <p className="eyebrow">The raw data behind this image</p>
                 <h2 className="display mt-5 text-[clamp(1.9rem,3.2vw,3rem)]">Straight from the archive.</h2>
                 <p className="mt-4 max-w-2xl text-[15px] leading-relaxed text-fg-2">
-                  Public, pipeline-calibrated Webb mosaics within {(radiusDeg * 60).toFixed(1)}′ of this position in
-                  NASA&apos;s MAST archive: one frame per instrument and filter, shown as the pipeline produced them, in
-                  grayscale with detector seams and edge artefacts left in. Composites like the one above start here.
+                  Public Webb mosaics within {(radiusDeg * 60).toFixed(1)}′ of this position in NASA&apos;s MAST
+                  archive: one picture per filter, each tinted by its wavelength (bluer for shorter, redder for longer)
+                  and with the empty edges trimmed. Colour images like the one above are built by combining these.
                 </p>
               </Reveal>
               <Link href="/lab" className="link-underline font-mono text-[11px] tracking-[0.2em] text-gold uppercase">
@@ -415,12 +415,11 @@ async function Detail({ params }: { params: Promise<{ id: string }> }) {
                   >
                     <div className="relative aspect-square overflow-hidden rounded-sm border border-line bg-black">
                       <Image
-                        src={mastFile(p.jpeg_url!)}
-                        alt={`Raw ${inst.label} ${p.filters ?? ""} frame of ${prettyTarget(p.target_name)}`}
+                        src={frameUrl({ id: p.obs_id }, 768)}
+                        alt={`Webb ${inst.label} ${p.filters ?? ""} image of ${prettyTarget(p.target_name)}, tinted by wavelength`}
                         fill
-                        sizes="(min-width: 1280px) 25vw, (min-width: 768px) 33vw, 50vw"
-                        quality={60}
-                        className="object-cover grayscale transition duration-700 group-hover:scale-105"
+                        unoptimized
+                        className="object-cover transition duration-700 group-hover:scale-105"
                       />
                       <span
                         className="absolute left-3 top-3 rounded-full px-2 py-0.5 font-mono text-[9.5px] tracking-wider text-ink"

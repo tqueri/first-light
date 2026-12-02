@@ -5,14 +5,14 @@ import { ArrowUpRight, Pause, Play, Search, X, Crosshair, Layers, Sparkles } fro
 import Image from "next/image";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
-import type { SkyNew } from "@/lib/data";
+import type { SkyNew, SkyPicture } from "@/lib/data";
 import { INSTRUMENTS, instrumentOf } from "@/lib/instruments";
-import { mastFile } from "@/lib/images";
+import { esaImage, frameUrl, mastFile, obsIdFromJpeg } from "@/lib/images";
 import { bvToRgb, decToDms, galacticToRaDec, raDecToVec, raToHms, SKY_PRESETS, vecToRaDec } from "@/lib/sky-math";
 
 /* ───────────────────────── types ───────────────────────── */
 
-type Payload = { cells: number[][]; targets: string[]; news?: SkyNew[] };
+type Payload = { cells: number[][]; targets: string[]; news?: SkyNew[]; pictures?: SkyPicture[] };
 type Cell = {
   idx: number; id: number; ra: number; dec: number; n: number; nImg: number; nSpec: number; nCube: number; nTs: number;
   mask: number; first: number; last: number; nProg: number; target: string;
@@ -20,7 +20,7 @@ type Cell = {
 type Detail = {
   id: number; ra: number; dec: number;
   targets: { name: string; n: number; instruments: string[] }[];
-  programs: { id: number; title: string | null; pi: string | null; type: string | null; n: number }[];
+  programs: { id: number; title: string | null; pi: string | null; type: string | null; n: number; caption?: string | null }[];
   images: { obsid: string; obs_id: string; target_name: string | null; instrument: string | null; filters: string | null; t_min: number | null; jpeg_url: string | null }[];
   byType: { type: string; n: number }[];
   first: number | null; last: number | null;
@@ -46,6 +46,8 @@ const NEW_WINDOWS: { w: NewWindow; label: string }[] = [
   { w: "30", label: "30 days" },
 ];
 const DAY_MS = 86_400_000;
+/** Deepest zoom (degrees of sky, vertically): close enough for a 2′ picture to fill the screen. */
+const MIN_FOV = 0.025;
 
 /** The server sends one batch per programme, target and day; show one row per programme and target. */
 function mergeNews(groups: SkyNew[]): NewItem[] {
@@ -139,7 +141,7 @@ const cellVert = /* glsl */ `
   attribute float aSize; attribute vec3 aColor; attribute float aFirst; attribute float aVisible; attribute float aIndex;
   attribute float aNew;
   uniform float uTime; uniform float uScale; uniform float uPR; uniform float uHover; uniform float uSelected; uniform float uCellPx;
-  uniform float uNewMode; uniform float uClock;
+  uniform float uNewMode; uniform float uClock; uniform float uDeep;
   varying vec3 vColor; varying float vAlpha; varying float vRing;
   void main() {
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
@@ -154,7 +156,8 @@ const cellVert = /* glsl */ `
     float base = min(aSize * uScale, max(uCellPx * 1.2, 14.0));
     gl_PointSize = born * (base * (1.0 + flash * 1.8) * (1.0 - rest * 0.3) + hov * 14.0 + isNew * (12.0 + 8.0 * pulse)) * uPR;
     vColor = mix(aColor, vec3(1.0), flash * 0.7 + hov * 0.35 + isNew * 0.3);
-    vAlpha = born * (0.9 + flash * 0.4) * (1.0 - rest * 0.8);
+    // zoomed deep into a colour picture, the cell glows step back so the picture shows
+    vAlpha = born * (0.9 + flash * 0.4) * (1.0 - rest * 0.8) * (1.0 - 0.85 * uDeep * (1.0 - isNew));
     vRing = max(hov, isNew * (0.45 + 0.55 * pulse)) * born;
   }`;
 
@@ -308,6 +311,121 @@ function buildGrid() {
   return group;
 }
 
+/* ───────────────────────── colour pictures on the sky ───────────────────────── */
+
+const pictureVert = /* glsl */ `
+  varying vec2 vUv;
+  void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+const pictureFrag = /* glsl */ `
+  uniform sampler2D uMap; uniform float uFade; varying vec2 vUv;
+  void main() {
+    vec2 e = min(vUv, 1.0 - vUv);
+    float feather = smoothstep(0.0, 0.025, min(e.x, e.y));
+    // MAX blending: black sky in the picture never hides what is behind it, overlaps keep the brightest
+    gl_FragColor = vec4(texture2D(uMap, vUv).rgb * feather * uFade, 1.0);
+  }`;
+const markerFrag = /* glsl */ `
+  varying vec3 vColor; varying float vAlpha;
+  void main() {
+    vec2 c = abs(gl_PointCoord - 0.5) * 2.0;
+    float edge = max(c.x, c.y);
+    if (edge > 1.0 || edge < 0.62) discard;
+    gl_FragColor = vec4(vColor, vAlpha);
+  }`;
+const markerVert = /* glsl */ `
+  attribute float aOn; uniform float uPR; varying vec3 vColor; varying float vAlpha;
+  void main() {
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    gl_PointSize = 9.0 * uPR * aOn;
+    vColor = vec3(0.95, 0.77, 0.43);
+    vAlpha = 0.75 * aOn;
+  }`;
+
+type PictureSlot = {
+  p: SkyPicture;
+  centre: THREE.Vector3;
+  corners: THREE.Vector3[];
+  size: number; // largest side, degrees
+  mesh: THREE.Mesh;
+  outline: THREE.LineLoop;
+  tex: "none" | "loading" | "thumb" | "screen";
+  seen: number;
+};
+
+/** Angular separation in degrees. */
+function angSep(ra1: number, dec1: number, ra2: number, dec2: number) {
+  const r = Math.PI / 180;
+  const c = Math.sin(dec1 * r) * Math.sin(dec2 * r) + Math.cos(dec1 * r) * Math.cos(dec2 * r) * Math.cos((ra1 - ra2) * r);
+  return Math.acos(Math.max(-1, Math.min(1, c))) / r;
+}
+
+/** Field of view (vertical, degrees) that fits a picture on screen, allowing for its rotation. */
+function fovFor(p: SkyPicture, aspect: number) {
+  const t = (p.rot * Math.PI) / 180;
+  const w = Math.abs(p.w * Math.cos(t)) + Math.abs(p.h * Math.sin(t));
+  const h = Math.abs(p.w * Math.sin(t)) + Math.abs(p.h * Math.cos(t));
+  return Math.max(MIN_FOV, Math.max(h, w / aspect) * 1.15);
+}
+
+function pointInQuad(x: number, y: number, q: [number, number][]) {
+  let sign = 0;
+  for (let i = 0; i < 4; i++) {
+    const [ax, ay] = q[i], [bx, by] = q[(i + 1) % 4];
+    const cross = (bx - ax) * (y - ay) - (by - ay) * (x - ax);
+    if (cross !== 0) {
+      if (sign && Math.sign(cross) !== sign) return false;
+      sign = Math.sign(cross);
+    }
+  }
+  return true;
+}
+
+/** Quad corners on the sky (bottom-left, bottom-right, top-right, top-left of the image), gnomonic. */
+function pictureCorners(p: SkyPicture): { centre: THREE.Vector3; corners: THREE.Vector3[] } {
+  const a = (p.ra * Math.PI) / 180, d = (p.dec * Math.PI) / 180, t = (p.rot * Math.PI) / 180;
+  const centre = new THREE.Vector3(...(raDecToVec(p.ra, p.dec) as number[]));
+  // East and north on the sky; seen from inside the sphere east is to the left of north.
+  const E = new THREE.Vector3(-Math.sin(a), 0, -Math.cos(a));
+  const N = new THREE.Vector3(-Math.sin(d) * Math.cos(a), Math.cos(d), Math.sin(d) * Math.sin(a));
+  // "North is t° left of vertical": the image's up is north turned t° clockwise; its right is 90° further.
+  const up = N.clone().multiplyScalar(Math.cos(t)).addScaledVector(E, -Math.sin(t));
+  const right = E.clone().multiplyScalar(-Math.cos(t)).addScaledVector(N, -Math.sin(t));
+  const hw = Math.tan(((p.w / 2) * Math.PI) / 180), hh = Math.tan(((p.h / 2) * Math.PI) / 180);
+  const at = (x: number, y: number) => centre.clone().addScaledVector(right, x * hw).addScaledVector(up, y * hh);
+  return { centre, corners: [at(-1, -1), at(1, -1), at(1, 1), at(-1, 1)] };
+}
+
+function buildPicture(p: SkyPicture): PictureSlot {
+  const { centre, corners } = pictureCorners(p);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(corners.flatMap((c) => [c.x, c.y, c.z]), 3));
+  g.setAttribute("uv", new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2));
+  g.setIndex([0, 1, 2, 0, 2, 3]);
+  const mesh = new THREE.Mesh(
+    g,
+    new THREE.ShaderMaterial({
+      vertexShader: pictureVert,
+      fragmentShader: pictureFrag,
+      uniforms: { uMap: { value: null }, uFade: { value: 0 } },
+      side: THREE.DoubleSide,
+      transparent: true,
+      depthWrite: false,
+      depthTest: false,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.MaxEquation,
+    }),
+  );
+  mesh.visible = false;
+  mesh.renderOrder = 5;
+  const outline = new THREE.LineLoop(
+    new THREE.BufferGeometry().setFromPoints(corners),
+    new THREE.LineBasicMaterial({ color: "#f2c46d", transparent: true, opacity: 0.55, depthWrite: false }),
+  );
+  outline.visible = false;
+  outline.renderOrder = 6;
+  return { p, centre, corners, size: Math.max(p.w, p.h), mesh, outline, tex: "none", seen: 0 };
+}
+
 /* ───────────────────────── component ───────────────────────── */
 
 export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
@@ -322,7 +440,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
   const [selected, setSelected] = useState<Cell | null>(null);
   const [detailEntry, setDetailEntry] = useState<{ id: number; data: Detail } | null>(null);
   const [instMask, setInstMask] = useState(31);
-  const [layers, setLayers] = useState({ milkyway: true, stars: true, constellations: true, grid: true });
+  const [layers, setLayers] = useState({ pictures: true, milkyway: true, stars: true, constellations: true, grid: true });
   const [showLayers, setShowLayers] = useState(false);
   const [query, setQuery] = useState("");
   const [playing, setPlaying] = useState(false);
@@ -332,6 +450,8 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
   const [lastVisit, setLastVisit] = useState<number | null>(null);
   const [newOpen, setNewOpen] = useState(false);
   const [newWindow, setNewWindow] = useState<NewWindow | null>(null);
+  const [pictures, setPictures] = useState<SkyPicture[]>([]);
+  const [picture, setPicture] = useState<SkyPicture | null>(null);
   const newModeRef = useRef(0);
 
   // Mutable scene state shared with the render loop (no re-renders per frame).
@@ -357,10 +477,18 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
   const playingRef = useRef(false);
   const cellsRef = useRef<Cell[]>([]);
   const maskRef = useRef(31);
+  const picturesRef = useRef<PictureSlot[]>([]);
+  const picturesOnRef = useRef(true);
+  const creditRef = useRef<HTMLParagraphElement>(null);
 
   /* ─── scene ─── */
   const initScene = useCallback(
-    (list: Cell[], stars: number[][], cons: { lines: number[][]; labels: [number, number, string, number][] }) => {
+    (
+      list: Cell[],
+      stars: number[][],
+      cons: { lines: number[][]; labels: [number, number, string, number][] },
+      pictures: SkyPicture[],
+    ) => {
       const mount = mountRef.current!;
       let renderer: THREE.WebGLRenderer;
       try {
@@ -384,6 +512,57 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
       const grid = buildGrid();
       const constellations = polylineSegments(cons.lines, "#8ea6d8", 0.2);
       scene.add(mw, grid, constellations, starPts);
+
+      // ESA/Webb colour pictures at their true place, size and orientation; a gold square while too small to see
+      const slots = pictures.map(buildPicture);
+      const markerPos = new Float32Array(slots.length * 3);
+      const markerOn = new Float32Array(slots.length);
+      slots.forEach((s, i) => {
+        markerPos.set([s.centre.x, s.centre.y, s.centre.z], i * 3);
+        scene.add(s.mesh, s.outline);
+      });
+      const mg = new THREE.BufferGeometry();
+      mg.setAttribute("position", new THREE.BufferAttribute(markerPos, 3));
+      mg.setAttribute("aOn", new THREE.BufferAttribute(markerOn, 1));
+      const markers = new THREE.Points(
+        mg,
+        new THREE.ShaderMaterial({
+          vertexShader: markerVert,
+          fragmentShader: markerFrag,
+          uniforms: { uPR: { value: pr } },
+          transparent: true,
+          depthWrite: false,
+          depthTest: false,
+        }),
+      );
+      markers.renderOrder = 12;
+      scene.add(markers);
+      picturesRef.current = slots;
+      let disposed = false;
+      const loading = new Set<PictureSlot>();
+      const failed = new Set<PictureSlot>();
+      const loader = new THREE.TextureLoader();
+      loader.setCrossOrigin("anonymous");
+      const loadPicture = (s: PictureSlot, size: "thumb700x" | "screen") => {
+        loading.add(s);
+        loader.load(
+          esaImage(s.p.id, size),
+          (t) => {
+            loading.delete(s);
+            if (disposed) return void t.dispose();
+            t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+            const u = (s.mesh.material as THREE.ShaderMaterial).uniforms.uMap;
+            (u.value as THREE.Texture | null)?.dispose();
+            u.value = t;
+            s.tex = size === "screen" ? "screen" : "thumb";
+          },
+          undefined,
+          () => {
+            loading.delete(s);
+            failed.add(s);
+          },
+        );
+      };
 
       // JWST cells
       const n = list.length;
@@ -430,6 +609,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
             uCellPx: { value: 2 },
             uNewMode: { value: 0 },
             uClock: { value: 0 },
+            uDeep: { value: 0 },
           },
           transparent: true,
           depthWrite: false,
@@ -474,6 +654,10 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
       let last = performance.now();
       let lastUi = 0;
       let newMix = 0;
+      let deepMix = 0;
+      let deepTarget = 0;
+      let lastLod = 0;
+      const camDir = new THREE.Vector3();
       const clock0 = performance.now();
 
       const loop = (now: number) => {
@@ -529,6 +713,59 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
         mm.uniforms.uScale.value = Math.pow(zoom, 0.9);
         mm.uniforms.uPR.value = pr;
 
+        // colour pictures: visibility, texture level of detail, credit line (throttled)
+        if (now - lastLod > 120) {
+          lastLod = now;
+          const on = picturesOnRef.current;
+          camera.getWorldDirection(camDir);
+          const half = ((Math.hypot(fov * camera.aspect, fov) / 2) * Math.PI) / 180;
+          const markersAllowed = on && fov < 100;
+          let loaded = 0;
+          let best: PictureSlot | null = null;
+          let bestPx = 0;
+          slots.forEach((s, i) => {
+            const px = (s.size / fov) * mount.clientHeight;
+            const ang = camDir.angleTo(s.centre);
+            const inView = ang < half + ((s.size / 2) * Math.PI) / 180;
+            const show = on && inView && px > 6;
+            s.mesh.visible = show && s.tex !== "none";
+            s.outline.visible = show && s.tex === "none";
+            markerOn[i] = markersAllowed && inView && px <= 14 ? 1 : 0;
+            (s.mesh.material as THREE.ShaderMaterial).uniforms.uFade.value = Math.min(1, Math.max(0, (px - 6) / 30));
+            if (show) s.seen = now;
+            if (show && px > 40 && s.tex === "none" && !loading.has(s) && !failed.has(s)) loadPicture(s, "thumb700x");
+            if (show && px > 700 && s.tex === "thumb" && !loading.has(s) && !failed.has(s)) loadPicture(s, "screen");
+            if (s.tex !== "none") loaded++;
+            if (show && s.tex !== "none" && px > bestPx && ang < half * 0.7) {
+              bestPx = px;
+              best = s;
+            }
+          });
+          mg.attributes.aOn.needsUpdate = true;
+          // keep GPU memory bounded: unload the pictures that have been out of view the longest
+          if (loaded > 40) {
+            const stale = slots.filter((s) => s.tex !== "none" && now - s.seen > 2000).sort((a, b) => a.seen - b.seen);
+            for (const s of stale.slice(0, loaded - 40)) {
+              const u = (s.mesh.material as THREE.ShaderMaterial).uniforms.uMap;
+              (u.value as THREE.Texture | null)?.dispose();
+              u.value = null;
+              s.tex = "none";
+              s.mesh.visible = false;
+            }
+          }
+          const top = best as PictureSlot | null;
+          deepTarget = top && bestPx > 250 ? 1 : 0;
+          const credit = creditRef.current;
+          if (credit) {
+            const text = top && bestPx > 160 ? `${top.p.title} · ${top.p.credit ?? "ESA/Webb"} · CC BY 4.0` : "";
+            if (credit.textContent !== text) credit.textContent = text;
+          }
+        }
+        deepMix += (deepTarget - deepMix) * Math.min(1, dt * 4);
+        mat.uniforms.uDeep.value = deepMix;
+        sm.uniforms.uOpacity.value = 0.55 * (1 - 0.8 * deepMix);
+        mm.uniforms.uOpacity.value = 1 - 0.9 * deepMix;
+
         renderer.render(scene, camera);
 
         // labels
@@ -557,7 +794,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
           if (hud) {
             hud.querySelector("[data-ra]")!.textContent = raToHms(ra);
             hud.querySelector("[data-dec]")!.textContent = decToDms(dec);
-            hud.querySelector("[data-fov]")!.textContent = `${fov.toFixed(1)}°`;
+            hud.querySelector("[data-fov]")!.textContent = fov < 1 ? `${(fov * 60).toFixed(1)}′` : `${fov.toFixed(1)}°`;
           }
           if (playingRef.current) setTimeMjd(timeRef.current);
         }
@@ -569,6 +806,13 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
       cleanupRef.current = () => {
         cancelAnimationFrame(raf);
         ro.disconnect();
+        disposed = true;
+        for (const s of slots) {
+          ((s.mesh.material as THREE.ShaderMaterial).uniforms.uMap.value as THREE.Texture | null)?.dispose();
+          s.mesh.geometry.dispose();
+          (s.mesh.material as THREE.Material).dispose();
+          s.outline.geometry.dispose();
+        }
         renderer.dispose();
         renderer.domElement.remove();
       };
@@ -600,7 +844,8 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
         setRangeState(range.current);
         timeRef.current = now;
         setTimeMjd(now);
-        initScene(list, stars, cons);
+        initScene(list, stars, cons, p.pictures ?? []);
+        setPictures(p.pictures ?? []);
         setNews(p.news ?? []);
         setLoadedAt(Date.now());
         setLastVisit(since);
@@ -633,6 +878,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
     e.stars!.visible = layers.stars;
     e.constellations!.visible = layers.constellations;
     e.grid!.visible = layers.grid;
+    picturesOnRef.current = layers.pictures;
   }, [layers, cells]);
 
   useEffect(() => {
@@ -695,6 +941,52 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
     return best;
   }, []);
 
+  /** A colour picture under the pointer: its gold square while it is tiny, or the picture itself once large. */
+  const pickPicture = useCallback((clientX: number, clientY: number): { p: SkyPicture; marker: boolean } | null => {
+    const e = engine.current;
+    const mount = mountRef.current;
+    if (!e.camera || !mount || !picturesOnRef.current) return null;
+    const rect = mount.getBoundingClientRect();
+    const x = clientX - rect.left, y = clientY - rect.top, w = rect.width, h = rect.height;
+    const fov = view.current.fov;
+    const v = new THREE.Vector3();
+    const toScreen = (p: THREE.Vector3): [number, number] | null => {
+      v.copy(p).project(e.camera!);
+      return v.z > 1 ? null : [((v.x + 1) / 2) * w, ((1 - v.y) / 2) * h];
+    };
+    let marker: PictureSlot | null = null;
+    let markerD = 12 * 12;
+    let inside: PictureSlot | null = null;
+    for (const s of picturesRef.current) {
+      const px = (s.size / fov) * h;
+      if (px <= 14) {
+        const c = toScreen(s.centre);
+        if (!c) continue;
+        const d = (c[0] - x) ** 2 + (c[1] - y) ** 2;
+        if (d < markerD) {
+          markerD = d;
+          marker = s;
+        }
+      } else if (px > 60) {
+        const q = s.corners.map(toScreen);
+        if (q.some((p) => !p)) continue;
+        // the smallest picture wins: it is the detail the user is looking at
+        if (pointInQuad(x, y, q as [number, number][]) && (!inside || s.p.w * s.p.h < inside.p.w * inside.p.h)) inside = s;
+      }
+    }
+    if (inside) return { p: inside.p, marker: false };
+    return marker ? { p: marker.p, marker: true } : null;
+  }, []);
+
+  const framePicture = useCallback(
+    (p: SkyPicture) => {
+      const mount = mountRef.current;
+      flyTo(p.ra, p.dec, fovFor(p, mount ? mount.clientWidth / Math.max(1, mount.clientHeight) : 1.6));
+      setPicture(p);
+    },
+    [flyTo],
+  );
+
   useEffect(() => {
     const mount = mountRef.current;
     if (!mount || !cells) return;
@@ -734,7 +1026,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
       if (pointers.size === 2) {
         const [a, b] = [...pointers.values()];
         const d = Math.hypot(a.x - b.x, a.y - b.y);
-        if (pinch0 > 0) view.current.fov = Math.max(1.5, Math.min(110, (fov0 * pinch0) / d));
+        if (pinch0 > 0) view.current.fov = Math.max(MIN_FOV, Math.min(110, (fov0 * pinch0) / d));
         return;
       }
       dragDist += Math.abs(dx) + Math.abs(dy);
@@ -751,6 +1043,12 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
       if (pointers.size < 2) pinch0 = 0;
       mount.style.cursor = "grab";
       if (wasTap) {
+        const hit = pickPicture(e.clientX, e.clientY);
+        if (hit) {
+          if (hit.marker) framePicture(hit.p);
+          else setPicture(hit.p);
+          return;
+        }
         const c = pick(e.clientX, e.clientY);
         setSelected(c);
       }
@@ -758,7 +1056,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
       flight.current = null;
-      view.current.fov = Math.max(1.5, Math.min(110, view.current.fov * Math.exp(e.deltaY * 0.0012)));
+      view.current.fov = Math.max(MIN_FOV, Math.min(110, view.current.fov * Math.exp(e.deltaY * 0.0012)));
     };
     const leave = () => setHover(null);
     mount.addEventListener("pointerdown", down);
@@ -775,7 +1073,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
       mount.removeEventListener("pointerleave", leave);
       mount.removeEventListener("wheel", wheel);
     };
-  }, [cells, pick]);
+  }, [cells, pick, pickPicture, framePicture]);
 
   // Opening move: honour ?ra=&dec=&fov= deep links, otherwise glide onto the southern Milky Way.
   useEffect(() => {
@@ -861,7 +1159,12 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
     if (q.length < 2 || !cells) return [];
     const presets = SKY_PRESETS.filter((p) => (p.name + " " + p.sub).toLowerCase().includes(q)).map((p) => ({
       key: "p" + p.name, label: p.name, sub: p.sub, ra: p.ra, dec: p.dec, fov: p.fov, cell: null as Cell | null,
+      pic: null as SkyPicture | null,
     }));
+    const fromPictures = pictures
+      .filter((p) => p.title.toLowerCase().includes(q))
+      .slice(0, 4)
+      .map((p) => ({ key: "i" + p.id, label: p.title, sub: "colour picture", ra: p.ra, dec: p.dec, fov: 1, cell: null, pic: p }));
     const seen = new Set<string>();
     const fromCells = cells
       .filter((c) => c.target.toLowerCase().includes(q))
@@ -873,9 +1176,28 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
         return true;
       })
       .slice(0, 8)
-      .map((c) => ({ key: "c" + c.id, label: c.target, sub: `${fmtInt(c.n)} products`, ra: c.ra, dec: c.dec, fov: 3, cell: c }));
-    return [...presets, ...fromCells].slice(0, 9);
-  }, [query, cells]);
+      .map((c) => ({ key: "c" + c.id, label: c.target, sub: `${fmtInt(c.n)} products`, ra: c.ra, dec: c.dec, fov: 3, cell: c, pic: null }));
+    return [...presets, ...fromPictures, ...fromCells].slice(0, 9);
+  }, [query, cells, pictures]);
+
+  /** Fly to a named place; if Webb has a colour picture there, frame it. */
+  const goToPlace = (ra: number, dec: number, fov: number) => {
+    const near = pictures.filter((p) => angSep(p.ra, p.dec, ra, dec) < 0.35).sort((a, b) => b.w * b.h - a.w * a.h)[0];
+    if (near) framePicture(near);
+    else flyTo(ra, dec, fov);
+  };
+  const dataHere = (p: SkyPicture) => {
+    let best: Cell | null = null;
+    let bestD = 0.3;
+    for (const c of cells ?? []) {
+      const d = angSep(c.ra, c.dec, p.ra, p.dec);
+      if (d < bestD) {
+        bestD = d;
+        best = c;
+      }
+    }
+    if (best) setSelected(best);
+  };
 
   /* ─── what's new ─── */
   const newSince = useCallback(
@@ -936,7 +1258,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
   const [a, b] = rangeState;
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[#020306]">
+    <div className="relative h-full w-full overflow-clip bg-[#020306]">
       <div ref={mountRef} className="absolute inset-0 touch-none" style={{ cursor: "grab" }} />
       <div ref={labelLayerRef} className="pointer-events-none absolute inset-0 overflow-hidden" />
 
@@ -965,9 +1287,10 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
         <p className="eyebrow">Interactive sky · J2000 equatorial</p>
         <h1 className="display mt-3 text-4xl md:text-5xl">Where Webb has looked</h1>
         <p className="mt-3 hidden text-sm leading-relaxed text-fg-2 md:block">
-          Every glowing point is a 0.2° patch of sky containing public, calibrated Webb data. Gold means mostly
-          imaging, blue mostly spectroscopy, violet time-series. Size scales with the number of data products. Drag to
-          look around, scroll to zoom, click a point to open it.
+          Every glowing point is a spot where Webb has collected public data: gold mostly pictures, blue mostly
+          spectra (light split into its colours), violet brightness over time. Gold squares are Webb&apos;s famous
+          colour pictures, placed exactly where they are in the sky: click one to fly in. Drag to look around, scroll
+          to zoom.
         </p>
       </div>
 
@@ -995,8 +1318,11 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
                 <button
                   className="flex w-full items-baseline justify-between gap-4 px-4 py-2.5 text-left text-sm hover:bg-white/5"
                   onClick={() => {
-                    flyTo(r.ra, r.dec, r.fov);
-                    if (r.cell) setSelected(r.cell);
+                    if (r.pic) framePicture(r.pic);
+                    else if (r.cell) {
+                      flyTo(r.ra, r.dec, r.fov);
+                      setSelected(r.cell);
+                    } else goToPlace(r.ra, r.dec, r.fov);
                     setQuery("");
                   }}
                 >
@@ -1011,7 +1337,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
           {SKY_PRESETS.slice(0, 8).map((p) => (
             <button
               key={p.name}
-              onClick={() => flyTo(p.ra, p.dec, p.fov)}
+              onClick={() => goToPlace(p.ra, p.dec, p.fov)}
               className="rounded-full border border-line bg-ink/50 px-3 py-1 text-[11px] text-fg-2 backdrop-blur transition hover:border-gold hover:text-fg"
             >
               {p.name}
@@ -1019,6 +1345,44 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
           ))}
         </div>
       </div>
+
+      {/* colour pictures: the credit line (mandatory, CC BY) of the picture in view, and the clicked picture's card */}
+      <p
+        ref={creditRef}
+        className="pointer-events-none absolute bottom-[100px] left-1/2 w-max max-w-[min(640px,70%)] -translate-x-1/2 truncate text-center font-mono text-[10px] text-fg-2/80 [text-shadow:0_1px_6px_#000]"
+      />
+      {picture && (
+        <div className="glass absolute bottom-[124px] left-1/2 z-10 w-[min(440px,calc(100%-2.5rem))] -translate-x-1/2 rounded-xl p-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="eyebrow">Webb colour picture</p>
+              <p className="mt-1.5 text-sm leading-snug">{picture.title}</p>
+              <p className="mt-1 text-[11px] text-muted">{picture.credit ?? "ESA/Webb"} · CC BY 4.0</p>
+            </div>
+            <button
+              onClick={() => setPicture(null)}
+              className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line hover:border-fg"
+              aria-label="Close picture card"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2 text-xs">
+            <button onClick={() => framePicture(picture)} className="rounded-full border border-line px-3 py-1.5 hover:border-fg">
+              Fit to screen
+            </button>
+            <button onClick={() => dataHere(picture)} className="rounded-full border border-line px-3 py-1.5 hover:border-fg">
+              Webb data here
+            </button>
+            <a
+              href={`/gallery/${picture.id}`}
+              className="inline-flex items-center gap-1 rounded-full bg-fg px-3 py-1.5 text-ink hover:bg-gold"
+            >
+              Full picture &amp; story <ArrowUpRight className="h-3.5 w-3.5" />
+            </a>
+          </div>
+        </div>
+      )}
 
       {/* hover tooltip */}
       <div
@@ -1069,6 +1433,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
             <p className="eyebrow mb-3">Layers</p>
             {(
               [
+                ["pictures", "Webb colour pictures (ESA/Webb)"],
                 ["milkyway", "Milky Way (galactic disc model)"],
                 ["stars", "Naked-eye stars (Hipparcos)"],
                 ["constellations", "Constellations"],
@@ -1272,8 +1637,10 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
               const body = (
                 <div className="flex gap-3.5 px-6 py-4">
                   <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-sm border border-line bg-ink-2">
-                    {g.jpeg ? (
-                      <Image src={mastFile(g.jpeg)} alt="" fill sizes="56px" quality={50} className="object-cover grayscale" />
+                    {obsIdFromJpeg(g.jpeg) ? (
+                      <Image src={frameUrl({ id: obsIdFromJpeg(g.jpeg)! }, 192)} alt="" fill unoptimized className="object-cover" />
+                    ) : g.jpeg ? (
+                      <Image src={mastFile(g.jpeg.replace(/\.jpg$/, "_thumb.jpg"))} alt="" fill unoptimized className="object-cover grayscale" />
                     ) : (
                       <span className="absolute inset-0 grid place-items-center">
                         <span className="h-1.5 w-1.5 rounded-full bg-gold" />
@@ -1288,20 +1655,29 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
                         {!cell && <ArrowUpRight className="h-3 w-3 text-muted" />}
                       </span>
                     </div>
-                    <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[10px] text-muted">
-                      {g.pid != null && <span>PID {g.pid}</span>}
+                    {(g.kind || g.moving) && (
+                      <p className="mt-0.5 text-[11.5px] text-gold/90">{g.kind ?? "Solar System object"}</p>
+                    )}
+                    {g.caption ? (
+                      <p className="mt-1 line-clamp-3 text-xs leading-snug text-fg-2" title={g.title ?? undefined}>
+                        {g.caption}
+                        <span className="ml-1 font-mono text-[9px] text-dim" title="Written by AI from the programme's description">
+                          AI
+                        </span>
+                      </p>
+                    ) : (
+                      g.title && <p className="mt-1 line-clamp-2 text-xs leading-snug text-muted">{g.title}</p>
+                    )}
+                    <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[10px] text-muted">
+                      <span>{typeSummary(g)}</span>
                       {INSTRUMENTS.filter((i) => g.mask & i.bit).map((i) => (
                         <span key={i.key} className="inline-flex items-center gap-1">
                           <span className="h-1.5 w-1.5 rounded-full" style={{ background: i.color }} />
                           {i.label}
                         </span>
                       ))}
-                      {g.moving && (
-                        <span className="rounded-full border border-line px-1.5 text-[9px] text-fg-2">Solar System</span>
-                      )}
+                      {g.pid != null && <span className="text-dim">programme {g.pid}</span>}
                     </p>
-                    <p className="mt-1 text-[11.5px] text-fg-2">{typeSummary(g)}</p>
-                    {g.title && <p className="mt-1 line-clamp-2 text-xs leading-snug text-muted">{g.title}</p>}
                   </div>
                 </div>
               );
@@ -1390,7 +1766,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
               <>
                 {detail.images.length > 0 && (
                   <div className="mt-8">
-                    <p className="eyebrow mb-3">Raw frames in this cell</p>
+                    <p className="eyebrow mb-3">Images in this cell</p>
                     <div className="grid grid-cols-2 gap-2">
                       {detail.images.slice(0, 6).map((im) => {
                         const inst = instrumentOf(im.instrument);
@@ -1403,12 +1779,11 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
                             className="group relative aspect-square overflow-hidden rounded-sm border border-line bg-ink-2"
                           >
                             <Image
-                              src={mastFile(im.jpeg_url!)}
-                              alt={`${inst.label} ${im.filters} frame`}
+                              src={frameUrl({ id: im.obs_id }, 384)}
+                              alt={`${inst.label} ${im.filters} image, tinted by wavelength`}
                               fill
-                              sizes="200px"
-                              quality={60}
-                              className="object-cover grayscale transition duration-500 group-hover:scale-105"
+                              unoptimized
+                              className="object-cover transition duration-500 group-hover:scale-105"
                             />
                             <span
                               className="absolute bottom-1.5 left-1.5 rounded-full px-1.5 py-px font-mono text-[9px] text-ink"
@@ -1449,7 +1824,22 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
                           <p className="font-mono text-[10px] text-gold">
                             PID {p.id} · {p.type} · {fmtInt(p.n)} products
                           </p>
-                          <p className="mt-1 text-sm leading-snug text-fg-2 group-hover:text-fg">{p.title}</p>
+                          {p.caption && (
+                            <p className="mt-1.5 text-sm leading-snug text-fg">
+                              {p.caption}
+                              <span className="ml-1 font-mono text-[9px] text-dim" title="Written by AI from the programme's description">
+                                AI
+                              </span>
+                            </p>
+                          )}
+                          <p
+                            className={clsx(
+                              "mt-1 leading-snug group-hover:text-fg",
+                              p.caption ? "text-xs text-muted" : "text-sm text-fg-2",
+                            )}
+                          >
+                            {p.title}
+                          </p>
                           {p.pi && <p className="mt-1 text-xs text-muted">PI {p.pi}</p>}
                         </a>
                       </li>
