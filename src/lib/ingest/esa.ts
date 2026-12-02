@@ -103,10 +103,12 @@ function hmsToDeg(hms: string): number | null {
   if (!m) return null;
   return (Number(m[1]) + Number(m[2]) / 60 + Number(m[3]) / 3600) * 15;
 }
-function dmsToDeg(dms: string): number | null {
-  const m = dms.replace(/[°'"″′]/g, " ").match(/([+-−]?)\s*(\d+)\s+(\d+)\s+([\d.]+)/);
+export function dmsToDeg(dms: string): number | null {
+  // The sign class lists "-" first so it is a literal: "[+-−]" would be the range "+"…"−", which includes the
+  // digits and swallowed the first digit of every northern declination (fixed in migration 5).
+  const m = dms.replace(/[°'"″′]/g, " ").match(/^\s*([-+−]?)\s*(\d+)\s+(\d+)\s+([\d.]+)/);
   if (!m) return null;
-  const sign = m[1] === "-" || m[1] === "−" || dms.trim().startsWith("-") ? -1 : 1;
+  const sign = m[1] === "-" || m[1] === "−" ? -1 : 1;
   return sign * (Number(m[2]) + Number(m[3]) / 60 + Number(m[4]) / 3600);
 }
 
