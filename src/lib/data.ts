@@ -4,7 +4,8 @@ import { db, sql } from "./db";
 export { INSTRUMENTS, instrumentOf } from "./instruments";
 import type { Wcs } from "./ingest/avm";
 import { kindOf } from "./kinds";
-import { displayTarget } from "./sky-math";
+import { OBS_GROUP_SQL, TILE_REF_ORDER } from "./frames/tiles";
+import { displayTarget, tileBin } from "./sky-math";
 
 export type Stats = {
   products: number;
@@ -422,6 +423,42 @@ export async function getSkyPayload(): Promise<SkyPayload> {
     pictures,
     generatedAt: new Date().toISOString(),
   };
+}
+
+/** A placed observation for the sky map: its colour image (/api/frame?obs=g&tile=1) covers these corners. */
+export type SkyTile = {
+  /** observation key (jw05324-o030_t031_nircam) */
+  g: string;
+  t: string | null;
+  /** [ra, dec] × 4: bottom-left, bottom-right, top-right, top-left of the image */
+  c: number[];
+  /** square degrees */
+  a: number;
+  /** products (filters) in the observation */
+  n: number;
+};
+
+/** Placed observations whose reference image is centred in one bin of the fixed tile grid (sky-math tileBin). */
+export async function getTiles(decBin: number, raBin: number): Promise<SkyTile[]> {
+  "use cache";
+  cacheLife("hours");
+  cacheTag("mast");
+  const lo = decBin - 90;
+  const rows = await sql<{ g: string; t: string | null; corners: number[]; ra: number; dec: number; area: number; n: number }>(
+    `with t as (
+       select ${OBS_GROUP_SQL("p.obs_id")} as g, p.target_name, w.corners, w.ra, w.dec, w.area,
+              row_number() over (partition by ${OBS_GROUP_SQL("p.obs_id")} order by ${TILE_REF_ORDER}) as rk,
+              count(*) over (partition by ${OBS_GROUP_SQL("p.obs_id")})::int as n
+       from products p join image_wcs w on w.obs_id = p.obs_id and w.status = 'ok'
+       where p.product_type = 'image' and p.jpeg_url is not null and w.dec >= $1 - 1 and w.dec < $1 + 2
+     )
+     select g, target_name as t, corners, ra, dec, area, n from t where rk = 1 and dec >= $1 and dec < $1 + 1`,
+    [lo],
+  );
+  const r6 = (v: number) => Math.round(v * 1e6) / 1e6;
+  return rows
+    .filter((r) => tileBin(r.ra, r.dec)[1] === raBin)
+    .map((r) => ({ g: r.g, t: r.t, c: r.corners.map(r6), a: r.area, n: r.n }));
 }
 
 export type CellDetail = {

@@ -5,10 +5,10 @@ import { ArrowUpRight, Pause, Play, Search, X, Crosshair, Layers, Sparkles } fro
 import Image from "next/image";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
-import type { SkyNew, SkyPicture } from "@/lib/data";
+import type { SkyNew, SkyPicture, SkyTile } from "@/lib/data";
 import { INSTRUMENTS, instrumentOf } from "@/lib/instruments";
-import { esaImage, frameUrl, mastFile, obsIdFromJpeg } from "@/lib/images";
-import { bvToRgb, decToDms, galacticToRaDec, raDecToVec, raToHms, SKY_PRESETS, vecToRaDec } from "@/lib/sky-math";
+import { esaImage, frameUrl, mastFile, obsIdFromJpeg, tileUrl } from "@/lib/images";
+import { bvToRgb, decToDms, galacticToRaDec, raDecToVec, raToHms, SKY_PRESETS, tileBinsAround, vecToRaDec } from "@/lib/sky-math";
 
 /* ───────────────────────── types ───────────────────────── */
 
@@ -396,8 +396,8 @@ function pictureCorners(p: SkyPicture): { centre: THREE.Vector3; corners: THREE.
   return { centre, corners: [at(-1, -1), at(1, -1), at(1, 1), at(-1, 1)] };
 }
 
-function buildPicture(p: SkyPicture): PictureSlot {
-  const { centre, corners } = pictureCorners(p);
+/** A textured quad on the sky (corners: bottom-left, bottom-right, top-right, top-left), MAX-blended. */
+function quadMesh(corners: THREE.Vector3[]): THREE.Mesh {
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(corners.flatMap((c) => [c.x, c.y, c.z]), 3));
   g.setAttribute("uv", new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2));
@@ -418,6 +418,12 @@ function buildPicture(p: SkyPicture): PictureSlot {
   );
   mesh.visible = false;
   mesh.renderOrder = 5;
+  return mesh;
+}
+
+function buildPicture(p: SkyPicture): PictureSlot {
+  const { centre, corners } = pictureCorners(p);
+  const mesh = quadMesh(corners);
   const outline = new THREE.LineLoop(
     new THREE.BufferGeometry().setFromPoints(corners),
     new THREE.LineBasicMaterial({ color: "#f2c46d", transparent: true, opacity: 0.55, depthWrite: false }),
@@ -425,6 +431,31 @@ function buildPicture(p: SkyPicture): PictureSlot {
   outline.visible = false;
   outline.renderOrder = 6;
   return { p, centre, corners, size: Math.max(p.w, p.h), mesh, outline, tex: "none", seen: 0 };
+}
+
+/* ───────────────────────── observations in colour, built here ───────────────────────── */
+
+/** Tiles appear below this field of view (degrees): they are arcminutes across, nothing to see further out. */
+const TILE_FOV = 1.2;
+const TILE_MAX_SHOWN = 24;
+const TILE_MAX_LOADED = 40;
+const TILE_MAX_LOADING = 4;
+
+type TileSlot = {
+  t: SkyTile;
+  centre: THREE.Vector3;
+  size: number; // degrees (√area)
+  mesh: THREE.Mesh;
+  tex: 0 | 768 | 1280;
+  covered: boolean; // under an ESA picture: that one shows instead
+  seen: number;
+};
+
+function buildTile(t: SkyTile, pictures: PictureSlot[]): TileSlot {
+  const corners = [0, 1, 2, 3].map((i) => new THREE.Vector3(...(raDecToVec(t.c[i * 2], t.c[i * 2 + 1]) as number[])));
+  const centre = corners.reduce((s, c) => s.add(c), new THREE.Vector3()).normalize();
+  const covered = pictures.some((p) => p.centre.angleTo(centre) < 0.45 * Math.min(p.p.w, p.p.h) * (Math.PI / 180));
+  return { t, centre, size: Math.sqrt(t.a), mesh: quadMesh(corners), tex: 0, covered, seen: 0 };
 }
 
 /* ───────────────────────── component ───────────────────────── */
@@ -441,7 +472,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
   const [selected, setSelected] = useState<Cell | null>(null);
   const [detailEntry, setDetailEntry] = useState<{ id: number; data: Detail } | null>(null);
   const [instMask, setInstMask] = useState(31);
-  const [layers, setLayers] = useState({ pictures: true, milkyway: true, stars: true, constellations: true, grid: true });
+  const [layers, setLayers] = useState({ pictures: true, tiles: true, milkyway: true, stars: true, constellations: true, grid: true });
   const [showLayers, setShowLayers] = useState(false);
   const [query, setQuery] = useState("");
   const [playing, setPlaying] = useState(false);
@@ -486,6 +517,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
   const maskRef = useRef(31);
   const picturesRef = useRef<PictureSlot[]>([]);
   const picturesOnRef = useRef(true);
+  const tilesOnRef = useRef(true);
   const creditRef = useRef<HTMLParagraphElement>(null);
 
   /* ─── scene ─── */
@@ -550,6 +582,58 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
       const failed = new Set<PictureSlot>();
       const loader = new THREE.TextureLoader();
       loader.setCrossOrigin("anonymous");
+      // observations in colour, built here (/api/frame tile mode), fetched by grid bin once zoomed in
+      const tiles = new Map<string, TileSlot>();
+      const binsAsked = new Set<string>();
+      let binsInFlight = 0;
+      const tilesLoading = new Set<TileSlot>();
+      const tilesFailed = new Set<TileSlot>();
+      const askBin = (d: number, r: number) => {
+        const k = `${d},${r}`;
+        binsAsked.add(k);
+        binsInFlight++;
+        fetch(`/api/sky/tiles?d=${d}&r=${r}`)
+          .then((res) => (res.ok ? (res.json() as Promise<SkyTile[]>) : Promise.reject(new Error(String(res.status)))))
+          .then((list) => {
+            if (disposed) return;
+            for (const t of list) {
+              if (tiles.has(t.g)) continue;
+              const s = buildTile(t, slots);
+              tiles.set(t.g, s);
+              scene.add(s.mesh);
+            }
+          })
+          .catch(() => binsAsked.delete(k))
+          .finally(() => binsInFlight--);
+      };
+      const loadTile = (s: TileSlot, w: 768 | 1280) => {
+        tilesLoading.add(s);
+        loader.load(
+          tileUrl(s.t.g, w),
+          (tex) => {
+            tilesLoading.delete(s);
+            if (disposed) return void tex.dispose();
+            tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+            const u = (s.mesh.material as THREE.ShaderMaterial).uniforms.uMap;
+            (u.value as THREE.Texture | null)?.dispose();
+            u.value = tex;
+            s.tex = w;
+          },
+          undefined,
+          () => {
+            tilesLoading.delete(s);
+            tilesFailed.add(s);
+          },
+        );
+      };
+      const unloadTile = (s: TileSlot) => {
+        const u = (s.mesh.material as THREE.ShaderMaterial).uniforms.uMap;
+        (u.value as THREE.Texture | null)?.dispose();
+        u.value = null;
+        s.tex = 0;
+        s.mesh.visible = false;
+      };
+
       const loadPicture = (s: PictureSlot, size: "thumb700x" | "screen") => {
         loading.add(s);
         loader.load(
@@ -761,10 +845,58 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
             }
           }
           const top = best as PictureSlot | null;
-          deepTarget = top && bestPx > 250 ? 1 : 0;
+
+          // tiles: ask for the grid bins around the view, then show the best few, loading a few at a time
+          const tilesOn = tilesOnRef.current && fov < TILE_FOV;
+          if (tilesOn && binsInFlight < 2) {
+            const radius = Math.min(2, (half * 180) / Math.PI);
+            for (const [d, r] of tileBinsAround(ra, dec, radius)) {
+              if (binsInFlight >= 2) break;
+              if (!binsAsked.has(`${d},${r}`)) askBin(d, r);
+            }
+          }
+          const candidates: { s: TileSlot; px: number }[] = [];
+          for (const s of tiles.values()) {
+            const px = (s.size / fov) * mount.clientHeight;
+            const inView = camDir.angleTo(s.centre) < half + ((s.size / 2) * Math.PI) / 180;
+            const hidden = s.covered && picturesOnRef.current; // the ESA picture shows there instead
+            if (tilesOn && inView && px > 40 && !hidden && !tilesFailed.has(s)) candidates.push({ s, px });
+            else s.mesh.visible = false;
+          }
+          // observations with more filters (real colour) and larger on screen first
+          candidates.sort((p, q) => q.s.t.n - p.s.t.n || q.px - p.px);
+          let bestTile: { s: TileSlot; px: number } | null = null;
+          candidates.forEach(({ s, px }, i) => {
+            const shown = i < TILE_MAX_SHOWN;
+            if (shown) {
+              s.seen = now;
+              if (tilesLoading.size < TILE_MAX_LOADING && !tilesLoading.has(s)) {
+                if (s.tex === 0 && px > 80) loadTile(s, 768);
+                else if (s.tex === 768 && px > 1000) loadTile(s, 1280);
+              }
+              if (s.tex && (!bestTile || px > bestTile.px)) bestTile = { s, px };
+            }
+            s.mesh.visible = shown && s.tex !== 0;
+            (s.mesh.material as THREE.ShaderMaterial).uniforms.uFade.value = Math.min(1, Math.max(0, (px - 40) / 60));
+          });
+          const loadedTiles = [...tiles.values()].filter((s) => s.tex !== 0);
+          if (loadedTiles.length > TILE_MAX_LOADED)
+            loadedTiles
+              .filter((s) => now - s.seen > 2000)
+              .sort((a, b) => a.seen - b.seen)
+              .slice(0, loadedTiles.length - TILE_MAX_LOADED)
+              .forEach(unloadTile);
+          const tileTop = bestTile as { s: TileSlot; px: number } | null;
+
+          deepTarget = (top && bestPx > 250) || (tileTop && tileTop.px > 250) ? 1 : 0;
           const credit = creditRef.current;
           if (credit) {
-            const text = top && bestPx > 160 ? `${top.p.title} · ${top.p.credit ?? "ESA/Webb"} · CC BY 4.0` : "";
+            const text =
+              top && bestPx > 160
+                ? `${top.p.title} · ${top.p.credit ?? "ESA/Webb"} · CC BY 4.0`
+                : tileTop && tileTop.px > 160
+                  ? `${(tileTop.s.t.t ?? tileTop.s.t.g).replace(/_/g, " ")} · colour made by deepframe from public Webb data (MAST)`
+                  : "";
             if (credit.textContent !== text) credit.textContent = text;
           }
         }
@@ -828,6 +960,11 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
         cancelAnimationFrame(raf);
         ro.disconnect();
         disposed = true;
+        for (const s of tiles.values()) {
+          unloadTile(s);
+          s.mesh.geometry.dispose();
+          (s.mesh.material as THREE.Material).dispose();
+        }
         for (const s of slots) {
           ((s.mesh.material as THREE.ShaderMaterial).uniforms.uMap.value as THREE.Texture | null)?.dispose();
           s.mesh.geometry.dispose();
@@ -901,6 +1038,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
     e.constellations!.visible = layers.constellations;
     e.grid!.visible = layers.grid;
     picturesOnRef.current = layers.pictures;
+    tilesOnRef.current = layers.tiles;
   }, [layers, cells]);
 
   useEffect(() => {
@@ -1517,6 +1655,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
             {(
               [
                 ["pictures", "Webb colour pictures (ESA/Webb)"],
+                ["tiles", "Raw Webb data in colour (made here, zoom in)"],
                 ["milkyway", "Milky Way (galactic disc model)"],
                 ["stars", "Naked-eye stars (Hipparcos)"],
                 ["constellations", "Constellations"],

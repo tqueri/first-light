@@ -13,6 +13,27 @@ datasource db {
 /// One row per public, calibrated (level 3) JWST science product from MAST/CAOM.
 /// A product is not an "observation": NIRSpec MOS yields one spectrum per source,
 /// NIRCam one mosaic per filter, etc.
+/// Where a level-3 image (i2d) sits on the sky, from its FITS header (read with a range request): the sky
+/// positions of the array's four corners, so its preview can be drawn on the sky map (src/lib/ingest/fits-wcs.ts).
+model ImageWcs {
+  obs_id     String   @id
+  /// ok | none (no usable header: never retried)
+  status     String
+  naxis1     Int?
+  naxis2     Int?
+  /// [ra, dec] × 4: bottom-left, bottom-right, top-right, top-left of the image as displayed
+  corners    Float[]  @default([])
+  /// centre of the array
+  ra         Float?
+  dec        Float?
+  /// square degrees
+  area       Float?
+  checked_at DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([dec], map: "image_wcs_dec_idx")
+  @@map("image_wcs")
+}
+
 /// One-sentence plain-English description of an observing programme, written by an AI model from its
 /// title, targets and object types (src/lib/captions.ts). Shown labelled as AI-written.
 model ProgramNote {

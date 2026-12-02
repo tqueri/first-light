@@ -16,6 +16,7 @@ import { after, type NextRequest } from "next/server";
 import { writeCaptions } from "@/lib/captions";
 import { db as getDb } from "@/lib/db";
 import { backfillWcs } from "@/lib/ingest/avm";
+import { backfillPlacements } from "@/lib/ingest/fits-wcs";
 import { fetchImage, listTop100, saveGalleryImage } from "@/lib/ingest/esa";
 import { ingestPlanets, ingestSpectra } from "@/lib/ingest/exo";
 import { incremental, rebuildSkyCells } from "@/lib/ingest/mast";
@@ -97,6 +98,17 @@ export async function GET(req: NextRequest) {
       expire("exo");
     } catch (e) {
       report.exoError = (e as Error).message;
+    }
+  }
+
+  // Sky placement (FITS WCS) of new images, so they appear as colour tiles on the sky map.
+  if (Date.now() - t0 < 200_000) {
+    try {
+      const placed = await backfillPlacements(db, { max: 400, concurrency: 6, deadline: t0 + 220_000, log: (m) => log.push(m) });
+      report.placements = placed;
+      if (placed.ok) expire("mast");
+    } catch (e) {
+      report.placementsError = (e as Error).message;
     }
   }
 

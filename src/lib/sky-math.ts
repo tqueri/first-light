@@ -76,6 +76,35 @@ export function bvToRgb(bv: number): [number, number, number] {
   return [c(r), c(g), c(b)];
 }
 
+/* Fixed sky grid for the tile index (shared by /api/sky/tiles and the sky map): 1° declination bands, each
+   cut into RA bins about 1° wide. Independent of the sky cells, which the cron renumbers. */
+export const TILE_BANDS = 180;
+export const tileRaBins = (decBin: number) => Math.max(1, Math.round(360 * Math.cos(((decBin - 89.5) * Math.PI) / 180)));
+export const tileBin = (ra: number, dec: number): [number, number] => {
+  const d = Math.min(TILE_BANDS - 1, Math.max(0, Math.floor(dec + 90)));
+  const n = tileRaBins(d);
+  return [d, Math.min(n - 1, Math.floor((((ra % 360) + 360) % 360) / (360 / n)))];
+};
+/** Every grid bin touching a circle of `radius` degrees around (ra, dec). */
+export function tileBinsAround(ra: number, dec: number, radius: number): [number, number][] {
+  const out: [number, number][] = [];
+  const d0 = Math.max(0, Math.floor(dec - radius + 90)), d1 = Math.min(TILE_BANDS - 1, Math.floor(dec + radius + 90));
+  for (let d = d0; d <= d1; d++) {
+    const n = tileRaBins(d);
+    const width = 360 / n;
+    const bandDec = Math.min(Math.abs(d - 90), Math.abs(d - 89)); // the band edge nearest the equator
+    const cosd = Math.max(0.02, Math.cos((bandDec * Math.PI) / 180));
+    const dra = Math.min(180, radius / cosd);
+    if (dra >= 180) {
+      for (let r = 0; r < n; r++) out.push([d, r]);
+      continue;
+    }
+    const r0 = Math.floor((ra - dra) / width), r1 = Math.floor((ra + dra) / width);
+    for (let r = r0; r <= r1; r++) out.push([d, ((r % n) + n) % n]);
+  }
+  return [...new Map(out.map((b) => [b.join(","), b])).values()];
+}
+
 export const SKY_PRESETS = [
   { name: "Cosmic Cliffs", sub: "NGC 3324 · Carina", ra: 159.21, dec: -58.62, fov: 6 },
   { name: "Pillars of Creation", sub: "M16 · Serpens", ra: 274.7, dec: -13.84, fov: 6 },

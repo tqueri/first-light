@@ -61,6 +61,8 @@ function tintFor(um: number): [number, number, number] {
 /* ───────────────────────── alignment ───────────────────────── */
 
 type Img = { f: Float32Array; w: number; h: number }; // stretched 0…1, NaN outside the data
+/** a prepared layer: `f` is the denoised display image, `reg` the plain stretch the alignment works on */
+type Prepared = Img & { reg: Float32Array };
 type Sim = { a: number; b: number; tx: number; ty: number }; // (x,y) ↦ (a·x − b·y + tx, b·x + a·y + ty)
 type Pt = [number, number];
 
@@ -229,10 +231,78 @@ function warp(src: Img, s: Sim, w: number, h: number): Float32Array {
 /* ───────────────────────── pipeline ───────────────────────── */
 
 /** Decode one preview at `width`, mask its no-data border, stretch it (sky → 0, bright end → 1, asinh). */
-async function prepare(data: Buffer, width: number, height: number): Promise<Img> {
+/**
+ * White pixels (no data, or saturated) that form gap-like shapes: the seams between detector chips inside a
+ * mosaic are long thin white lines, which the border flood fill doesn't reach. Saturated star cores are
+ * compact blobs and are kept. Returns a mask (1 = gap).
+ */
+function interiorGaps(u8: Uint8Array, w: number, h: number, threshold = 170): Uint8Array {
+  const gap = new Uint8Array(w * h);
+  const seen = new Uint8Array(w * h);
+  const stack: number[] = [];
+  const members: number[] = [];
+  for (let i = 0; i < u8.length; i++) {
+    if (seen[i] || u8[i] < threshold) continue;
+    members.length = 0;
+    stack.push(i);
+    seen[i] = 1;
+    let x0 = w, x1 = 0, y0 = h, y1 = 0;
+    while (stack.length) {
+      const j = stack.pop()!;
+      members.push(j);
+      const x = j % w, y = (j / w) | 0;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (const k of [j - 1, j + 1, j - w, j + w]) {
+        if (k < 0 || k >= u8.length || seen[k] || u8[k] < threshold) continue;
+        if ((k === j - 1 && x === 0) || (k === j + 1 && x === w - 1)) continue;
+        seen[k] = 1;
+        stack.push(k);
+      }
+    }
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+    const length = Math.max(bw, bh) / Math.max(w, h);
+    // a seam is a long thin line, or a cross spanning much of the frame; a saturated star with its
+    // diffraction spikes is also sparse, but short
+    const line = Math.max(bw, bh) / Math.min(bw, bh) > 15 && length > 0.05;
+    const grid = members.length / (bw * bh) < 0.25 && length > 0.3;
+    if (members.length > 30 && (line || grid)) for (const j of members) gap[j] = 1;
+  }
+  // shrinking the full-size previews blurs a seam into a soft line: widen the mask by a pixel
+  const grown = gap.slice();
+  for (let i = 0; i < gap.length; i++) {
+    if (!gap[i]) continue;
+    const x = i % w;
+    if (x > 0) grown[i - 1] = 1;
+    if (x < w - 1) grown[i + 1] = 1;
+    if (i >= w) grown[i - w] = 1;
+    if (i + w < gap.length) grown[i + w] = 1;
+  }
+  return grown;
+}
+
+/**
+ * Seams on the working grid. A big mosaic shrunk ~9× turns its 2-pixel white seams into faint grey lines that
+ * no longer look white, so seams are found on a copy decoded at up to 3× the working size (where they are
+ * still clearly white lines) and mapped down: a working pixel is a seam if any pixel it covers is one.
+ */
+async function seamMask(data: Buffer, u8: Uint8Array, width: number, height: number): Promise<Uint8Array> {
+  const native = (await sharp(data, { limitInputPixels: 3e8 }).metadata()).width ?? width;
+  const f = Math.min(3, Math.floor(native / width));
+  if (f < 2) return interiorGaps(u8, width, height);
+  const gw = width * f, gh = height * f;
+  const big = await sharp(data, { limitInputPixels: 3e8 }).greyscale().resize(gw, gh, { fit: "fill" }).toColourspace("b-w").raw().toBuffer();
+  const bigGaps = interiorGaps(new Uint8Array(big.buffer, big.byteOffset, big.length), gw, gh, 200);
+  const out = interiorGaps(u8, width, height);
+  for (let y = 0; y < gh; y++)
+    for (let x = 0; x < gw; x++) if (bigGaps[y * gw + x]) out[Math.floor(y / f) * width + Math.floor(x / f)] = 1;
+  return out;
+}
+
+async function prepare(data: Buffer, width: number, height: number, blackSigma = 0.8): Promise<Prepared> {
   // Resizing in the decode call lets libjpeg shrink-on-load the 10k-pixel previews.
   const buf = await sharp(data, { limitInputPixels: 3e8 }).greyscale().resize(width, height, { fit: "fill" }).toColourspace("b-w").raw().toBuffer();
   const u8 = new Uint8Array(buf.buffer, buf.byteOffset, buf.length);
+  const gaps = await seamMask(data, u8, width, height);
   const K = 4;
   const m = outsideMask(u8, width, height, K);
   const isOut = (x: number, y: number) => {
@@ -254,27 +324,55 @@ async function prepare(data: Buffer, width: number, height: number): Promise<Img
   const at = (q: number) => { let acc = 0; for (let v = 0; v < 256; v++) if ((acc += hist[v]) >= q * n) return v; return 255; };
   // Black point a little above the median sky: hides the detector's low-level striping.
   const med = at(0.5), sig = Math.max(1, at(0.84) - med);
-  const black = med + 0.8 * sig;
+  const black = med + blackSigma * sig;
   const white = Math.max(black + 8, at(0.998));
   const A = 3, norm = Math.asinh(A);
-  const lut = new Float32Array(256);
-  for (let v = 0; v < 256; v++) lut[v] = v >= 250 ? 1 : Math.asinh(A * Math.min(1, Math.max(0, (v - black) / (white - black)))) / norm;
+  const stretch = (v: number) => Math.asinh(A * Math.min(1, Math.max(0, (v - black) / (white - black)))) / norm;
+
+  // Noise cleaning for display (the alignment keeps working on the plain image, `reg`): a 3×3 median
+  // removes hot pixels, pixel grain and one-pixel seams while keeping edges.
+  // (toColourspace("b-w"): without it sharp returns three channels for a one-channel raw input)
+  const den = await sharp(Buffer.from(u8), { raw: { width, height, channels: 1 } }).median(3).toColourspace("b-w").raw().toBuffer();
+  if (den.length !== u8.length) throw new Error(`denoise returned ${den.length} bytes for ${u8.length} pixels`);
+
   const f = new Float32Array(width * height);
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) f[y * width + x] = isOut(x, y) ? NaN : lut[u8[y * width + x]];
-  return { f, w: width, h: height };
+  const reg = new Float32Array(width * height);
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      if (isOut(x, y) || gaps[i]) {
+        f[i] = reg[i] = NaN;
+        continue;
+      }
+      if (u8[i] >= 250) {
+        f[i] = reg[i] = 1;
+        continue;
+      }
+      reg[i] = stretch(u8[i]);
+      f[i] = stretch(den[i]);
+    }
+  return { f, reg, w: width, h: height };
 }
+
+export type RenderOptions = {
+  /** index in `input` of the layer whose grid becomes the output (default: the widest field on the sky) */
+  ref?: number;
+  /** crop to the largest rectangle with data (default). false keeps the reference's whole array, for sky tiles */
+  crop?: boolean;
+};
 
 export async function renderFrame(
   input: FrameLayer[],
   outWidth: number,
   log?: (s: string) => void,
+  opts: RenderOptions = {},
 ): Promise<RenderedFrame> {
   const metas = (
     await Promise.all(
-      input.map(async (l) => {
+      input.map(async (l, i) => {
         try {
           const m = await sharp(l.data, { limitInputPixels: 3e8 }).metadata();
-          return { ...l, w: m.width ?? 0, h: m.height ?? 0, pivot: pivotOf(l.filter), scale: pixelScale(l.filter, l.instrument) };
+          return { ...l, i, w: m.width ?? 0, h: m.height ?? 0, pivot: pivotOf(l.filter), scale: pixelScale(l.filter, l.instrument) };
         } catch {
           return null;
         }
@@ -284,22 +382,26 @@ export async function renderFrame(
   if (!metas.length) throw new Error("no decodable preview");
 
   // Reference: the widest field on the sky (its grid is the output canvas). Others go on a common angular scale.
-  const ref = metas.reduce((p, q) => (q.w * q.scale * q.h * q.scale > p.w * p.scale * p.h * p.scale ? q : p));
+  const forced = opts.ref != null ? metas.find((m) => m.i === opts.ref) : undefined;
+  if (opts.ref != null && !forced) throw new Error("reference layer could not be decoded");
+  const ref = forced ?? metas.reduce((p, q) => (q.w * q.scale * q.h * q.scale > p.w * p.scale * p.h * p.scale ? q : p));
   const W = Math.max(64, Math.round(Math.min(outWidth * 1.4, ref.w)));
   const H = Math.max(64, Math.round((W * ref.h) / ref.w));
   const arcsecPerPx = (ref.w * ref.scale) / W;
-  const refImg = await prepare(ref.data, W, H);
+  // sky tiles overlap (the brightest wins): a slightly darker sky keeps the stacked background black
+  const blackSigma = opts.crop === false ? 1.5 : 0.8;
+  const refImg = await prepare(ref.data, W, H, blackSigma);
 
   const layers: { filter: string; pivot: number; f: Float32Array }[] = [{ filter: ref.filter, pivot: ref.pivot, f: refImg.f }];
   const others = metas.filter((m) => m !== ref).sort((a, b) => a.pivot - b.pivot);
   if (others.length) {
-    const refSrc = sources(refImg);
+    const refSrc = sources({ f: refImg.reg, w: refImg.w, h: refImg.h });
     for (const m of others.slice(0, 5)) {
       const lw = Math.max(32, Math.round((m.w * m.scale) / arcsecPerPx));
       const lh = Math.max(32, Math.round((m.h * m.scale) / arcsecPerPx));
       if (lw * lh > 16e6) continue;
-      const img = await prepare(m.data, lw, lh);
-      const sim = register(refSrc, sources(img), Math.max(W, H), (s) => log?.(`${m.filter} → ${ref.filter}: ${s}`));
+      const img = await prepare(m.data, lw, lh, blackSigma);
+      const sim = register(refSrc, sources({ f: img.reg, w: img.w, h: img.h }), Math.max(W, H), (s) => log?.(`${m.filter} → ${ref.filter}: ${s}`));
       if (sim) layers.push({ filter: m.filter, pivot: m.pivot, f: warp(img, sim, W, H) });
     }
   }
@@ -319,7 +421,8 @@ export async function renderFrame(
       bad[by * BW + bx] = miss > (K * K) / 4 ? 1 : 0;
     }
   const r = maxRect(bad, BW, BH);
-  const crop = r.area >= 0.25 * BW * BH ? { x: r.x * K, y: r.y * K, w: r.w * K, h: r.h * K } : { x: 0, y: 0, w: W, h: H };
+  const crop =
+    opts.crop !== false && r.area >= 0.25 * BW * BH ? { x: r.x * K, y: r.y * K, w: r.w * K, h: r.h * K } : { x: 0, y: 0, w: W, h: H };
 
   const colours = single ? [tintFor(layers[0].pivot)] : palette(layers.length);
   const sum = [0, 1, 2].map((c) => colours.reduce((s, col) => s + col[c], 0));

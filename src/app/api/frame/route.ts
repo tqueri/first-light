@@ -9,6 +9,7 @@
 import type { NextRequest } from "next/server";
 import { sql } from "@/lib/db";
 import { filterOf, renderFrame } from "@/lib/frames/render";
+import { TILE_REF_ORDER } from "@/lib/frames/tiles";
 import { FRAME_WIDTHS, type FrameWidth, mastFile } from "@/lib/images";
 
 export const maxDuration = 60;
@@ -38,9 +39,21 @@ export async function GET(req: NextRequest) {
   if (!FRAME_WIDTHS.includes(w)) return Response.json({ error: "bad width" }, { status: 400 });
   const obs = sp.get("obs");
   const id = sp.get("id");
+  // ?tile=1: a sky tile. The image must cover exactly the reference product's whole array (the one the tile
+  // index placed), so no cropping, and the reference is chosen by the shared rule.
+  const tile = sp.get("tile") === "1";
+  if (tile && (!obs || w <= 192)) return Response.json({ error: "tiles need obs and w >= 384" }, { status: 400 });
 
   let rows: Row[];
-  if (obs && OBS.test(obs)) {
+  if (tile && obs && OBS.test(obs)) {
+    rows = await sql<Row>(
+      `select p.obs_id, p.jpeg_url, p.instrument from products p
+       join image_wcs w on w.obs_id = p.obs_id and w.status = 'ok'
+       where p.product_type = 'image' and p.jpeg_url is not null and starts_with(p.obs_id, $1)
+       order by ${TILE_REF_ORDER}`,
+      [obs + "_"],
+    );
+  } else if (obs && OBS.test(obs)) {
     rows = await sql<Row>(
       `select obs_id, jpeg_url, instrument from products
        where product_type = 'image' and jpeg_url is not null and starts_with(obs_id, $1)
@@ -66,10 +79,14 @@ export async function GET(req: NextRequest) {
   }
   let picked = [...byFilter.entries()];
   if (picked.length > MAX_LAYERS) picked = Array.from({ length: MAX_LAYERS }, (_, i) => picked[Math.round((i * (picked.length - 1)) / (MAX_LAYERS - 1))]);
+  // A tile's reference (rows[0]) must be among the layers: put it back if the spread dropped it.
+  const refRow = tile ? rows[0] : undefined;
+  if (refRow && !picked.some(([, r]) => r === refRow)) picked[picked.length - 1] = [filterOf(refRow.obs_id) ?? "", refRow];
   // Small sizes come from MAST's 128 px thumbnails: one filter (the longest wavelength reads best), no alignment.
   const small = w <= 192;
   if (small) picked = picked.slice(-1);
-  const fallback = picked.at(-1)?.[1] ?? rows[0];
+  // a tile falls back to its reference's plain preview, which covers the same array
+  const fallback = refRow ?? picked.at(-1)?.[1] ?? rows[0];
 
   try {
     if (!picked.length) throw new Error("no filter in obs_id");
@@ -77,12 +94,14 @@ export async function GET(req: NextRequest) {
       await Promise.all(
         picked.map(async ([filter, r]) => {
           const data = await download(small ? thumbOf(r.jpeg_url) : r.jpeg_url);
-          return data ? { data, filter, instrument: r.instrument } : null;
+          return data ? { data, filter, instrument: r.instrument, row: r } : null;
         }),
       )
     ).filter((l) => l !== null);
     if (!layers.length) throw new Error("MAST download failed");
-    const out = await renderFrame(layers, w);
+    const refIndex = refRow ? layers.findIndex((l) => l.row === refRow) : -1;
+    if (refRow && refIndex < 0) throw new Error("reference preview download failed");
+    const out = await renderFrame(layers, w, undefined, tile ? { ref: refIndex, crop: false } : {});
     return new Response(new Uint8Array(out.body), {
       headers: {
         "content-type": "image/jpeg",

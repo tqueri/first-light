@@ -17,6 +17,7 @@
     "ingest:gallery": "tsx scripts/with-db.mts tsx scripts/ingest-gallery.mts",
     "ingest:exo": "tsx scripts/with-db.mts tsx scripts/ingest-exo.mts",
     "ingest:avm": "tsx scripts/with-db.mts tsx scripts/ingest-avm.mts",
+    "ingest:placements": "tsx scripts/with-db.mts tsx scripts/ingest-placements.mts",
     "ingest": "pnpm ingest:gallery && pnpm ingest:avm && pnpm ingest:exo && pnpm ingest:mast",
     "lab:build": "tsx scripts/with-db.mts tsx scripts/build-lab.mts"
   },

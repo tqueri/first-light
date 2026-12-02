@@ -28,8 +28,15 @@ export const obsIdFromJpeg = (uri: string | null | undefined) => (uri && /\/([^/
  */
 export const frameUrl = (q: { obs: string } | { id: string }, w: FrameWidth) =>
   "obs" in q
-    ? `/api/frame?obs=${encodeURIComponent(q.obs)}&w=${w}`
-    : `/api/frame?id=${encodeURIComponent(q.id)}&w=${w}`;
+    ? `/api/frame?obs=${encodeURIComponent(q.obs)}&w=${w}&r=${RENDER_VERSION}`
+    : `/api/frame?id=${encodeURIComponent(q.id)}&w=${w}&r=${RENDER_VERSION}`;
+
+/** Bump when src/lib/frames/render.ts changes how images look: the URLs change, so caches don't serve old renders. */
+export const RENDER_VERSION = 4;
+
+/** Colour image of one observation for the sky map, covering exactly its reference array (see frames/tiles.ts). */
+export const tileUrl = (obs: string, w: 768 | 1280) =>
+  `/api/frame?obs=${encodeURIComponent(obs)}&w=${w}&tile=1&r=${RENDER_VERSION}`;
 
 /** ESA only publishes `publicationjpg` (4000 px) for originals larger than that; smaller ones are served as `large`. */
 export const esaDetailSize = (w: number | null | undefined, h: number | null | undefined): EsaSize =>
