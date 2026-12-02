@@ -5,6 +5,7 @@ import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { ArrowLeft, ArrowRight, ArrowUpRight } from "lucide-react";
 import { CompareSlider } from "@/components/gallery/compare-slider";
+import { GalleryKeys } from "@/components/gallery/gallery-keys";
 import {
   bandColor,
   cleanTitle,
@@ -204,6 +205,41 @@ async function Detail({ params }: { params: Promise<{ id: string }> }) {
           distanceLy={physDistance}
         />
       </section>
+
+      {/* ── previous / next, right under the picture (keyboard: ← →) ── */}
+      {(prev || next) && (
+        <nav aria-label="Browse the gallery" className="border-b border-line">
+          <GalleryKeys prev={prev ? `/gallery/${prev.id}` : null} next={next ? `/gallery/${next.id}` : null} />
+          <div className="mx-auto grid max-w-[1600px] grid-cols-[1fr_auto_1fr] items-center gap-4 px-5 py-3 md:px-8">
+            {prev ? (
+              <Link href={`/gallery/${prev.id}`} className="group flex min-w-0 items-center gap-3" aria-label={`Previous: ${cleanTitle(prev.title).title}`}>
+                <ArrowLeft className="h-4 w-4 shrink-0 text-muted transition group-hover:-translate-x-0.5 group-hover:text-fg" />
+                <span className="relative h-9 w-12 shrink-0 overflow-hidden rounded-sm border border-line bg-ink-2">
+                  <Image src={esaImage(prev.id, "thumb700x")} alt="" fill sizes="48px" className="object-cover" />
+                </span>
+                <span className="hidden min-w-0 truncate text-sm text-fg-2 group-hover:text-fg sm:block">{cleanTitle(prev.title).title}</span>
+              </Link>
+            ) : (
+              <span />
+            )}
+            <span className="font-mono text-[10.5px] tracking-[0.16em] text-muted tabular-nums">
+              {pos + 1} / {index.length}
+              <span className="hidden lg:inline"> · ← → keys</span>
+            </span>
+            {next ? (
+              <Link href={`/gallery/${next.id}`} className="group flex min-w-0 items-center justify-end gap-3" aria-label={`Next: ${cleanTitle(next.title).title}`}>
+                <span className="hidden min-w-0 truncate text-right text-sm text-fg-2 group-hover:text-fg sm:block">{cleanTitle(next.title).title}</span>
+                <span className="relative h-9 w-12 shrink-0 overflow-hidden rounded-sm border border-line bg-ink-2">
+                  <Image src={esaImage(next.id, "thumb700x")} alt="" fill sizes="48px" className="object-cover" />
+                </span>
+                <ArrowRight className="h-4 w-4 shrink-0 text-muted transition group-hover:translate-x-0.5 group-hover:text-fg" />
+              </Link>
+            ) : (
+              <span />
+            )}
+          </div>
+        </nav>
+      )}
 
       {/* ── title + text / metadata ── */}
       <section className="mx-auto grid max-w-[1600px] gap-14 px-5 py-16 md:px-8 md:py-24 lg:grid-cols-12">
