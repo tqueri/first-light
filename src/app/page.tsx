@@ -1,4 +1,5 @@
 import Image from "next/image";
+import { FrameImg } from "@/components/frame-img";
 import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 import { MirrorLogo } from "@/components/mirror-logo";
@@ -331,13 +332,7 @@ export default async function Home() {
                 return (
                   <figure key={p.obsid} className="group w-[280px] shrink-0 snap-start">
                     <div className="relative aspect-square overflow-hidden rounded-sm border border-line bg-ink-2">
-                      <Image
-                        src={frameUrl({ obs: obsGroup(p.obs_id) }, 768)}
-                        alt={`Webb ${bandOf(p.instrument).toLowerCase()} image of ${prettyTarget(p.target_name)}, coloured automatically`}
-                        fill
-                        unoptimized
-                        className="object-cover transition duration-700 group-hover:scale-105"
-                      />
+                      <FrameImg src={frameUrl({ obs: obsGroup(p.obs_id) }, 768)} alt={`Webb ${bandOf(p.instrument).toLowerCase()} image of ${prettyTarget(p.target_name)}, coloured automatically`} className="object-cover transition duration-700 group-hover:scale-105" />
                       <span
                         className="absolute left-3 top-3 rounded-full px-2 py-0.5 font-mono text-[9.5px] tracking-wider text-ink"
                         style={{ background: inst.color }}

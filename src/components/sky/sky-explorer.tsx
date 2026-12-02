@@ -1,6 +1,7 @@
 "use client";
 
 import clsx from "clsx";
+import { FrameImg } from "@/components/frame-img";
 import { ArrowUpRight, Pause, Play, Search, X, Crosshair, Layers, Sparkles } from "lucide-react";
 import Image from "next/image";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -439,14 +440,17 @@ function buildPicture(p: SkyPicture): PictureSlot {
 const TILE_FOV = 1.2;
 const TILE_MAX_SHOWN = 24;
 const TILE_MAX_LOADED = 40;
-const TILE_MAX_LOADING = 4;
+/** full colour renders in flight (each pulls several large frames from MAST) */
+const TILE_MAX_LOADING = 5;
+/** quick previews in flight (MAST 128 px thumbnail, a fraction of a second each) */
+const TILE_MAX_PREVIEWS = 10;
 
 type TileSlot = {
   t: SkyTile;
   centre: THREE.Vector3;
   size: number; // degrees (√area)
   mesh: THREE.Mesh;
-  tex: 0 | 768 | 1280;
+  tex: 0 | 192 | 768 | 1280;
   covered: boolean; // under an ESA picture: that one shows instead
   seen: number;
 };
@@ -606,13 +610,17 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
           .catch(() => binsAsked.delete(k))
           .finally(() => binsInFlight--);
       };
-      const loadTile = (s: TileSlot, w: 768 | 1280) => {
-        tilesLoading.add(s);
+      const previewsLoading = new Set<TileSlot>();
+      const loadTile = (s: TileSlot, w: 192 | 768 | 1280) => {
+        const busy = w === 192 ? previewsLoading : tilesLoading;
+        busy.add(s);
         loader.load(
           tileUrl(s.t.g, w),
           (tex) => {
-            tilesLoading.delete(s);
+            busy.delete(s);
             if (disposed) return void tex.dispose();
+            // a late preview must not replace a sharper image that arrived first
+            if (s.tex > w) return void tex.dispose();
             tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
             const u = (s.mesh.material as THREE.ShaderMaterial).uniforms.uMap;
             (u.value as THREE.Texture | null)?.dispose();
@@ -621,8 +629,9 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
           },
           undefined,
           () => {
-            tilesLoading.delete(s);
-            tilesFailed.add(s);
+            busy.delete(s);
+            // a failed preview is fine (the colour version may still work); a failed colour render is final
+            if (w !== 192) tilesFailed.add(s);
           },
         );
       };
@@ -855,23 +864,26 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
               if (!binsAsked.has(`${d},${r}`)) askBin(d, r);
             }
           }
-          const candidates: { s: TileSlot; px: number }[] = [];
+          const candidates: { s: TileSlot; px: number; off: number }[] = [];
           for (const s of tiles.values()) {
             const px = (s.size / fov) * mount.clientHeight;
-            const inView = camDir.angleTo(s.centre) < half + ((s.size / 2) * Math.PI) / 180;
+            const off = camDir.angleTo(s.centre);
+            const inView = off < half + ((s.size / 2) * Math.PI) / 180;
             const hidden = s.covered && picturesOnRef.current; // the ESA picture shows there instead
-            if (tilesOn && inView && px > 40 && !hidden && !tilesFailed.has(s)) candidates.push({ s, px });
+            if (tilesOn && inView && px > 40 && !hidden && !tilesFailed.has(s)) candidates.push({ s, px, off });
             else s.mesh.visible = false;
           }
-          // observations with more filters (real colour) and larger on screen first
-          candidates.sort((p, q) => q.s.t.n - p.s.t.n || q.px - p.px);
+          // what you are looking at first (nearest the centre of the view); then more filters (real colour)
+          candidates.sort((p, q) => p.off - q.off || q.s.t.n - p.s.t.n);
           let bestTile: { s: TileSlot; px: number } | null = null;
           candidates.forEach(({ s, px }, i) => {
             const shown = i < TILE_MAX_SHOWN;
             if (shown) {
               s.seen = now;
+              // instant preview from MAST's thumbnail, then the colour version, then a sharper one up close
+              if (s.tex === 0 && px > 60 && previewsLoading.size < TILE_MAX_PREVIEWS && !previewsLoading.has(s)) loadTile(s, 192);
               if (tilesLoading.size < TILE_MAX_LOADING && !tilesLoading.has(s)) {
-                if (s.tex === 0 && px > 80) loadTile(s, 768);
+                if (s.tex <= 192 && px > 80) loadTile(s, 768);
                 else if (s.tex === 768 && px > 1000) loadTile(s, 1280);
               }
               if (s.tex && (!bestTile || px > bestTile.px)) bestTile = { s, px };
@@ -1860,7 +1872,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
                 <div className="flex gap-3.5 px-6 py-4">
                   <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-sm border border-line bg-ink-2">
                     {obsIdFromJpeg(g.jpeg) ? (
-                      <Image src={frameUrl({ id: obsIdFromJpeg(g.jpeg)! }, 192)} alt="" fill unoptimized className="object-cover" />
+                      <FrameImg src={frameUrl({ id: obsIdFromJpeg(g.jpeg)! }, 192)} alt="" className="object-cover" />
                     ) : g.jpeg ? (
                       <Image src={mastFile(g.jpeg.replace(/\.jpg$/, "_thumb.jpg"))} alt="" fill unoptimized className="object-cover grayscale" />
                     ) : (
@@ -2000,13 +2012,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
                             rel="noreferrer"
                             className="group relative aspect-square overflow-hidden rounded-sm border border-line bg-ink-2"
                           >
-                            <Image
-                              src={frameUrl({ id: im.obs_id }, 384)}
-                              alt={`${inst.label} ${im.filters} image, tinted by wavelength`}
-                              fill
-                              unoptimized
-                              className="object-cover transition duration-500 group-hover:scale-105"
-                            />
+                            <FrameImg src={frameUrl({ id: im.obs_id }, 384)} alt={`${inst.label} ${im.filters} image, tinted by wavelength`} className="object-cover transition duration-500 group-hover:scale-105" />
                             <span
                               className="absolute bottom-1.5 left-1.5 rounded-full px-1.5 py-px font-mono text-[9px] text-ink"
                               style={{ background: inst.color }}

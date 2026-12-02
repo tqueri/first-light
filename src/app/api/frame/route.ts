@@ -8,7 +8,7 @@
  */
 import type { NextRequest } from "next/server";
 import { sql } from "@/lib/db";
-import { filterOf, renderFrame } from "@/lib/frames/render";
+import { filterOf, pivotOf, renderFrame } from "@/lib/frames/render";
 import { TILE_REF_ORDER } from "@/lib/frames/tiles";
 import { FRAME_WIDTHS, type FrameWidth, mastFile } from "@/lib/images";
 
@@ -42,7 +42,7 @@ export async function GET(req: NextRequest) {
   // ?tile=1: a sky tile. The image must cover exactly the reference product's whole array (the one the tile
   // index placed), so no cropping, and the reference is chosen by the shared rule.
   const tile = sp.get("tile") === "1";
-  if (tile && (!obs || w <= 192)) return Response.json({ error: "tiles need obs and w >= 384" }, { status: 400 });
+  if (tile && !obs) return Response.json({ error: "tiles need obs" }, { status: 400 });
 
   let rows: Row[];
   if (tile && obs && OBS.test(obs)) {
@@ -77,14 +77,23 @@ export async function GET(req: NextRequest) {
     const f = filterOf(r.obs_id);
     if (f && !byFilter.has(f)) byFilter.set(f, r);
   }
-  let picked = [...byFilter.entries()];
-  if (picked.length > MAX_LAYERS) picked = Array.from({ length: MAX_LAYERS }, (_, i) => picked[Math.round((i * (picked.length - 1)) / (MAX_LAYERS - 1))]);
-  // A tile's reference (rows[0]) must be among the layers: put it back if the spread dropped it.
+  // Spread across the wavelength range. Sky tiles use 3 filters (shortest, middle, longest): each one is a
+  // multi-MB download from MAST, and three already give the colour.
+  let picked = [...byFilter.entries()].sort(([a], [b]) => pivotOf(a) - pivotOf(b));
+  const maxLayers = tile ? 3 : MAX_LAYERS;
+  if (picked.length > maxLayers) picked = Array.from({ length: maxLayers }, (_, i) => picked[Math.round((i * (picked.length - 1)) / (maxLayers - 1))]);
+  // A tile's reference (rows[0]) must be among the layers: swap it in for the closest wavelength if needed.
   const refRow = tile ? rows[0] : undefined;
-  if (refRow && !picked.some(([, r]) => r === refRow)) picked[picked.length - 1] = [filterOf(refRow.obs_id) ?? "", refRow];
-  // Small sizes come from MAST's 128 px thumbnails: one filter (the longest wavelength reads best), no alignment.
+  if (refRow && !picked.some(([, r]) => r === refRow)) {
+    const rf = filterOf(refRow.obs_id) ?? "";
+    let k = 0;
+    picked.forEach(([f], i) => { if (Math.abs(pivotOf(f) - pivotOf(rf)) < Math.abs(pivotOf(picked[k][0]) - pivotOf(rf))) k = i; });
+    picked[k] = [rf, refRow];
+  }
+  // Small sizes come from MAST's 128 px thumbnails: one filter (the longest wavelength reads best; for a tile,
+  // its reference, so the geometry matches), no alignment. Tiles use it as an instant preview.
   const small = w <= 192;
-  if (small) picked = picked.slice(-1);
+  if (small) picked = refRow ? [[filterOf(refRow.obs_id) ?? "", refRow]] : picked.slice(-1);
   // a tile falls back to its reference's plain preview, which covers the same array
   const fallback = refRow ?? picked.at(-1)?.[1] ?? rows[0];
 

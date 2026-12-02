@@ -288,7 +288,8 @@ function interiorGaps(u8: Uint8Array, w: number, h: number, threshold = 170): Ui
 async function seamMask(data: Buffer, u8: Uint8Array, width: number, height: number): Promise<Uint8Array> {
   const native = (await sharp(data, { limitInputPixels: 3e8 }).metadata()).width ?? width;
   const f = Math.min(3, Math.floor(native / width));
-  if (f < 2) return interiorGaps(u8, width, height);
+  // MAST's 128 px thumbnails already blur seams to grey: look for them at a lower level there
+  if (f < 2) return interiorGaps(u8, width, height, native <= 256 ? 110 : 170);
   const gw = width * f, gh = height * f;
   const big = await sharp(data, { limitInputPixels: 3e8 }).greyscale().resize(gw, gh, { fit: "fill" }).toColourspace("b-w").raw().toBuffer();
   const bigGaps = interiorGaps(new Uint8Array(big.buffer, big.byteOffset, big.length), gw, gh, 200);

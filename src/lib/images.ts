@@ -35,7 +35,7 @@ export const frameUrl = (q: { obs: string } | { id: string }, w: FrameWidth) =>
 export const RENDER_VERSION = 4;
 
 /** Colour image of one observation for the sky map, covering exactly its reference array (see frames/tiles.ts). */
-export const tileUrl = (obs: string, w: 768 | 1280) =>
+export const tileUrl = (obs: string, w: 192 | 768 | 1280) =>
   `/api/frame?obs=${encodeURIComponent(obs)}&w=${w}&tile=1&r=${RENDER_VERSION}`;
 
 /** ESA only publishes `publicationjpg` (4000 px) for originals larger than that; smaller ones are served as `large`. */

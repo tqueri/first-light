@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { FrameImg } from "@/components/frame-img";
 import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -469,13 +470,7 @@ async function Detail({ params }: { params: Promise<{ id: string }> }) {
                     className="group block"
                   >
                     <div className="relative aspect-square overflow-hidden rounded-sm border border-line bg-black">
-                      <Image
-                        src={frameUrl({ id: p.obs_id }, 768)}
-                        alt={`Webb ${inst.label} ${p.filters ?? ""} image of ${prettyTarget(p.target_name)}, tinted by wavelength`}
-                        fill
-                        unoptimized
-                        className="object-cover transition duration-700 group-hover:scale-105"
-                      />
+                      <FrameImg src={frameUrl({ id: p.obs_id }, 768)} alt={`Webb ${inst.label} ${p.filters ?? ""} image of ${prettyTarget(p.target_name)}, tinted by wavelength`} className="object-cover transition duration-700 group-hover:scale-105" />
                       <span
                         className="absolute left-3 top-3 rounded-full px-2 py-0.5 font-mono text-[9.5px] tracking-wider text-ink"
                         style={{ background: inst.color }}
