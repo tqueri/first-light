@@ -1,17 +1,18 @@
 "use client";
 
 import clsx from "clsx";
-import { Pause, Play, Search, X, Crosshair, Layers } from "lucide-react";
+import { ArrowUpRight, Pause, Play, Search, X, Crosshair, Layers, Sparkles } from "lucide-react";
 import Image from "next/image";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
+import type { SkyNew } from "@/lib/data";
 import { INSTRUMENTS, instrumentOf } from "@/lib/instruments";
 import { mastFile } from "@/lib/images";
 import { bvToRgb, decToDms, galacticToRaDec, raDecToVec, raToHms, SKY_PRESETS, vecToRaDec } from "@/lib/sky-math";
 
 /* ───────────────────────── types ───────────────────────── */
 
-type Payload = { cells: number[][]; targets: string[] };
+type Payload = { cells: number[][]; targets: string[]; news?: SkyNew[] };
 type Cell = {
   idx: number; id: number; ra: number; dec: number; n: number; nImg: number; nSpec: number; nCube: number; nTs: number;
   mask: number; first: number; last: number; nProg: number; target: string;
@@ -34,6 +35,90 @@ const fmtDate = (m: number) =>
   mjdToDate(m).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 const fmtInt = (n: number) => n.toLocaleString("en-US");
 
+/* ───────────────────────── what's new ───────────────────────── */
+
+type NewWindow = "visit" | "1" | "7" | "30";
+type NewItem = SkyNew & { key: string };
+const NEW_WINDOWS: { w: NewWindow; label: string }[] = [
+  { w: "visit", label: "Last visit" },
+  { w: "1", label: "24 h" },
+  { w: "7", label: "7 days" },
+  { w: "30", label: "30 days" },
+];
+const DAY_MS = 86_400_000;
+
+/** The server sends one batch per programme, target and day; show one row per programme and target. */
+function mergeNews(groups: SkyNew[]): NewItem[] {
+  const byKey = new Map<string, NewItem>();
+  for (const g of groups) {
+    // Solar System targets drift across the sky and often come as many pointings: one row per programme.
+    const key = `${g.pid}|${g.moving ? "moving" : g.target}`;
+    const m = byKey.get(key);
+    if (!m) {
+      byKey.set(key, { ...g, key, cells: [...g.cells] });
+      continue;
+    }
+    m.n += g.n;
+    m.nImg += g.nImg;
+    m.nSpec += g.nSpec;
+    m.nCube += g.nCube;
+    m.nTs += g.nTs;
+    m.mask |= g.mask;
+    m.seen = Math.max(m.seen, g.seen);
+    m.released = Math.max(m.released ?? 0, g.released ?? 0) || null;
+    m.cells = [...new Set([...m.cells, ...g.cells])];
+    m.jpeg ??= g.jpeg;
+  }
+  return [...byKey.values()].sort((a, b) => b.seen - a.seen || b.n - a.n);
+}
+
+const VISIT_KEY = "deepframe.sky.visit";
+const SESSION_GAP_MS = 2 * 3_600_000;
+
+/**
+ * Start of "since your last visit": when the previous session on this page ended. The value is kept for the
+ * whole session (a new one starts after 2 h away), so reloading the page doesn't reset the list to zero.
+ */
+function visitBaseline(): number | null {
+  const now = Date.now();
+  let prev: { last?: unknown; since?: unknown } | null = null;
+  try {
+    prev = JSON.parse(localStorage.getItem(VISIT_KEY) ?? "null");
+  } catch {
+    // storage unavailable (private mode, blocked cookies): no baseline
+  }
+  const last = typeof prev?.last === "number" ? prev.last : null;
+  const kept = typeof prev?.since === "number" ? prev.since : null;
+  const since = last == null ? null : now - last > SESSION_GAP_MS ? last : kept;
+  try {
+    localStorage.setItem(VISIT_KEY, JSON.stringify({ last: now, since }));
+  } catch {
+    // ignore
+  }
+  return since;
+}
+
+const fmtAgo = (ms: number, now: number) => {
+  const h = (now - ms) / 3_600_000;
+  if (h < 1) return "just now";
+  if (h < 24) return `${Math.floor(h)} h ago`;
+  const d = Math.floor(h / 24);
+  return d === 1 ? "yesterday" : `${d} days ago`;
+};
+const fmtVisit = (ms: number) =>
+  new Date(ms).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+const TYPE_WORDS = [
+  ["nImg", "image", "images"],
+  ["nSpec", "spectrum", "spectra"],
+  ["nCube", "IFU cube", "IFU cubes"],
+  ["nTs", "time series", "time series"],
+] as const;
+const typeSummary = (g: SkyNew) =>
+  TYPE_WORDS.filter(([k]) => g[k] > 0)
+    .map(([k, one, many]) => `${fmtInt(g[k])} ${g[k] === 1 ? one : many}`)
+    .join(" · ");
+
 /* ───────────────────────── shaders ───────────────────────── */
 
 const glowFrag = /* glsl */ `
@@ -52,19 +137,25 @@ const glowFrag = /* glsl */ `
 
 const cellVert = /* glsl */ `
   attribute float aSize; attribute vec3 aColor; attribute float aFirst; attribute float aVisible; attribute float aIndex;
+  attribute float aNew;
   uniform float uTime; uniform float uScale; uniform float uPR; uniform float uHover; uniform float uSelected; uniform float uCellPx;
+  uniform float uNewMode; uniform float uClock;
   varying vec3 vColor; varying float vAlpha; varying float vRing;
   void main() {
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
     float born = step(aFirst, uTime) * aVisible;
     float age = uTime - aFirst;
-    float flash = born * (1.0 - smoothstep(0.0, 40.0, age));
+    float flash = born * (1.0 - smoothstep(0.0, 40.0, age)) * (1.0 - uNewMode);
     float hov = (abs(aIndex - uHover) < 0.5 || abs(aIndex - uSelected) < 0.5) ? 1.0 : 0.0;
+    // "What's new" mode: every other cell fades back, new cells grow and get a pulsing ring.
+    float isNew = aNew * uNewMode;
+    float rest = uNewMode * (1.0 - aNew);
+    float pulse = 0.5 + 0.5 * sin(uClock * 3.2);
     float base = min(aSize * uScale, max(uCellPx * 1.2, 14.0));
-    gl_PointSize = born * (base * (1.0 + flash * 1.8) + hov * 14.0) * uPR;
-    vColor = mix(aColor, vec3(1.0), flash * 0.7 + hov * 0.35);
-    vAlpha = born * (0.9 + flash * 0.4);
-    vRing = hov * born;
+    gl_PointSize = born * (base * (1.0 + flash * 1.8) * (1.0 - rest * 0.3) + hov * 14.0 + isNew * (12.0 + 8.0 * pulse)) * uPR;
+    vColor = mix(aColor, vec3(1.0), flash * 0.7 + hov * 0.35 + isNew * 0.3);
+    vAlpha = born * (0.9 + flash * 0.4) * (1.0 - rest * 0.8);
+    vRing = max(hov, isNew * (0.45 + 0.55 * pulse)) * born;
   }`;
 
 const starVert = /* glsl */ `
@@ -236,6 +327,12 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
   const [query, setQuery] = useState("");
   const [playing, setPlaying] = useState(false);
   const [timeMjd, setTimeMjd] = useState<number | null>(null);
+  const [news, setNews] = useState<SkyNew[]>([]);
+  const [loadedAt, setLoadedAt] = useState(0);
+  const [lastVisit, setLastVisit] = useState<number | null>(null);
+  const [newOpen, setNewOpen] = useState(false);
+  const [newWindow, setNewWindow] = useState<NewWindow | null>(null);
+  const newModeRef = useRef(0);
 
   // Mutable scene state shared with the render loop (no re-renders per frame).
   const view = useRef({ ra: 159.2, dec: -40, fov: 75 });
@@ -295,6 +392,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
       const size = new Float32Array(n);
       const first = new Float32Array(n);
       const vis = new Float32Array(n).fill(1);
+      const isNew = new Float32Array(n);
       const index = new Float32Array(n);
       const c = new THREE.Color();
       list.forEach((cell, i) => {
@@ -316,6 +414,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
       g.setAttribute("aSize", new THREE.BufferAttribute(size, 1));
       g.setAttribute("aFirst", new THREE.BufferAttribute(first, 1));
       g.setAttribute("aVisible", new THREE.BufferAttribute(vis, 1));
+      g.setAttribute("aNew", new THREE.BufferAttribute(isNew, 1));
       g.setAttribute("aIndex", new THREE.BufferAttribute(index, 1));
       const cellsPts = new THREE.Points(
         g,
@@ -329,6 +428,8 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
             uHover: { value: -1 },
             uSelected: { value: -1 },
             uCellPx: { value: 2 },
+            uNewMode: { value: 0 },
+            uClock: { value: 0 },
           },
           transparent: true,
           depthWrite: false,
@@ -372,6 +473,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
       const dirV = new THREE.Vector3();
       let last = performance.now();
       let lastUi = 0;
+      let newMix = 0;
       const clock0 = performance.now();
 
       const loop = (now: number) => {
@@ -416,6 +518,9 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
         mat.uniforms.uSelected.value = selectedIdx.current;
         mat.uniforms.uScale.value = Math.pow(zoom, 0.3);
         mat.uniforms.uCellPx.value = (0.2 / fov) * mount.clientHeight;
+        newMix += (newModeRef.current - newMix) * Math.min(1, dt * 5);
+        mat.uniforms.uNewMode.value = newMix;
+        mat.uniforms.uClock.value = (now - clock0) / 1000;
         const sm = starPts.material as THREE.ShaderMaterial;
         sm.uniforms.uScale.value = Math.pow(zoom, 0.35);
         sm.uniforms.uPR.value = pr;
@@ -475,6 +580,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
   /* ─── data ─── */
   useEffect(() => {
     let cancelled = false;
+    const since = visitBaseline();
     (async () => {
       try {
         const [p, stars, cons] = await Promise.all([
@@ -495,6 +601,9 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
         timeRef.current = now;
         setTimeMjd(now);
         initScene(list, stars, cons);
+        setNews(p.news ?? []);
+        setLoadedAt(Date.now());
+        setLastVisit(since);
         setCells(list);
       } catch (e) {
         if (!cancelled) setError((e as Error).message);
@@ -690,6 +799,12 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
     const t = setTimeout(() => {
       if (q.has("ra") && Number.isFinite(ra) && Number.isFinite(dec)) focus(ra, dec, Number(q.get("fov")) || 4);
       else flyTo(140, -45, 95);
+      // ?new opens "What's new" (optionally ?new=visit|1|7|30 picks the window)
+      if (q.has("new")) {
+        const w = q.get("new");
+        if (NEW_WINDOWS.some((x) => x.w === w)) setNewWindow(w as NewWindow);
+        setNewOpen(true);
+      }
     }, 300);
     const onFocus = (e: Event) => {
       const d = (e as CustomEvent<{ ra: number; dec: number; fov: number }>).detail;
@@ -762,6 +877,62 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
     return [...presets, ...fromCells].slice(0, 9);
   }, [query, cells]);
 
+  /* ─── what's new ─── */
+  const newSince = useCallback(
+    (w: NewWindow) => (w === "visit" ? (lastVisit ?? Infinity) : loadedAt - Number(w) * DAY_MS),
+    [lastVisit, loadedAt],
+  );
+  const newCounts = useMemo(() => {
+    const out = { visit: 0, "1": 0, "7": 0, "30": 0 } as Record<NewWindow, number>;
+    for (const { w } of NEW_WINDOWS) out[w] = mergeNews(news.filter((g) => g.seen > newSince(w))).length;
+    return out;
+  }, [news, newSince]);
+  const hasVisitNews = lastVisit != null && newCounts.visit > 0;
+  const activeWindow: NewWindow =
+    newWindow ?? (hasVisitNews ? "visit" : newCounts["1"] > 0 ? "1" : newCounts["7"] > 0 ? "7" : "30");
+  const newAll = useMemo(
+    () => mergeNews(news.filter((g) => g.seen > newSince(activeWindow))),
+    [news, newSince, activeWindow],
+  );
+  const newItems = useMemo(() => newAll.filter((g) => g.mask === 0 || (g.mask & instMask) !== 0), [newAll, instMask]);
+  const newProducts = newItems.reduce((s, g) => s + g.n, 0);
+  const cellById = useMemo(() => new Map((cells ?? []).map((c) => [c.id, c])), [cells]);
+
+  // Light up the cells that hold new data while the panel is open.
+  useEffect(() => {
+    newModeRef.current = newOpen ? 1 : 0;
+    const e = engine.current;
+    if (!e.cellsPts || !cells) return;
+    const ids = new Set(newItems.flatMap((g) => g.cells));
+    const attr = e.cellsPts.geometry.getAttribute("aNew") as THREE.BufferAttribute;
+    cells.forEach((c, i) => (attr.array[i] = ids.has(c.id) ? 1 : 0));
+    attr.needsUpdate = true;
+  }, [newOpen, newItems, cells]);
+
+  const openNew = () => {
+    // New data only exists at "now": leave the time-lapse wherever it was.
+    playingRef.current = false;
+    setPlaying(false);
+    timeRef.current = range.current[1];
+    setTimeMjd(range.current[1]);
+    setNewOpen(true);
+  };
+  const goToNew = (g: NewItem) => {
+    const cell = g.cell != null ? cellById.get(g.cell) : undefined;
+    if (!cell) return;
+    flyTo(cell.ra, cell.dec, 2.5);
+    setSelected(cell);
+    if (window.matchMedia("(max-width: 767px)").matches) setNewOpen(false);
+  };
+  const windowPhrase =
+    activeWindow === "visit"
+      ? lastVisit != null
+        ? `since your last visit (${fmtVisit(lastVisit)})`
+        : "since your last visit"
+      : activeWindow === "1"
+        ? "in the last 24 hours"
+        : `in the last ${activeWindow} days`;
+
   const [a, b] = rangeState;
 
   return (
@@ -785,7 +956,12 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
       )}
 
       {/* title block */}
-      <div className="pointer-events-none absolute left-5 top-6 hidden max-w-md md:left-8 md:block">
+      <div
+        className={clsx(
+          "pointer-events-none absolute left-5 top-6 hidden max-w-md transition-opacity duration-300 md:left-8 md:block",
+          newOpen && "opacity-0",
+        )}
+      >
         <p className="eyebrow">Interactive sky · J2000 equatorial</p>
         <h1 className="display mt-3 text-4xl md:text-5xl">Where Webb has looked</h1>
         <p className="mt-3 hidden text-sm leading-relaxed text-fg-2 md:block">
@@ -975,8 +1151,186 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
               aria-label="Observation date"
             />
           </div>
+          <button
+            onClick={() => (newOpen ? setNewOpen(false) : openNew())}
+            disabled={!cells}
+            aria-pressed={newOpen}
+            className={clsx(
+              "flex shrink-0 items-center gap-2 rounded-full border px-3.5 py-2 text-xs transition disabled:opacity-40",
+              newOpen
+                ? "border-gold bg-gold text-ink"
+                : hasVisitNews
+                  ? "border-gold/60 text-fg hover:border-gold"
+                  : "border-line text-fg-2 hover:border-fg hover:text-fg",
+            )}
+          >
+            {hasVisitNews && !newOpen ? (
+              <span className="relative flex h-2 w-2">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-gold opacity-75" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-gold" />
+              </span>
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" />
+            )}
+            {hasVisitNews ? (
+              <>
+                <span className="font-mono tabular-nums">{newCounts.visit}</span>
+                <span className="hidden sm:inline">new since your last visit</span>
+                <span className="sm:hidden">new</span>
+              </>
+            ) : (
+              <>
+                <span>What&apos;s new</span>
+                {newCounts["7"] > 0 && (
+                  <span className="hidden font-mono text-[10px] opacity-70 sm:inline">{newCounts["7"]} this week</span>
+                )}
+              </>
+            )}
+          </button>
         </div>
       </div>
+
+      {/* what's new panel */}
+      <aside
+        inert={!newOpen}
+        aria-label="What's new on the sky"
+        className={clsx(
+          "absolute bottom-[88px] left-0 top-0 z-20 flex w-full max-w-[400px] flex-col border-r border-line bg-ink/85 backdrop-blur-2xl transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]",
+          newOpen ? "translate-x-0" : "-translate-x-full",
+        )}
+      >
+        <div className="border-b border-line p-6">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <p className="eyebrow">What&apos;s new</p>
+              <h2 className="mt-2 text-2xl font-light tracking-tight">
+                {newItems.length} {newItems.length === 1 ? "target" : "targets"}
+                <span className="text-muted"> · {fmtInt(newProducts)} products</span>
+              </h2>
+              <p className="mt-2 text-xs leading-relaxed text-muted">
+                Public Webb data that reached deepframe {windowPhrase}. Their cells pulse on the sky.
+              </p>
+            </div>
+            <button
+              onClick={() => setNewOpen(false)}
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-line hover:border-fg"
+              aria-label="Close what's new"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="mt-5 grid grid-cols-4 gap-1 rounded-full border border-line p-1" role="tablist">
+            {NEW_WINDOWS.map(({ w, label }) => {
+              const off = w === "visit" && lastVisit == null;
+              const on = activeWindow === w;
+              return (
+                <button
+                  key={w}
+                  role="tab"
+                  aria-selected={on}
+                  disabled={off}
+                  title={off ? "Available from your next visit" : undefined}
+                  onClick={() => setNewWindow(w)}
+                  className={clsx(
+                    "rounded-full px-1.5 py-1.5 text-[11px] whitespace-nowrap transition disabled:cursor-not-allowed disabled:opacity-35",
+                    on ? "bg-fg text-ink" : "text-fg-2 hover:text-fg",
+                  )}
+                >
+                  {label}
+                  <span className={clsx("ml-1 font-mono text-[9.5px]", on ? "text-ink/60" : "text-dim")}>{newCounts[w]}</span>
+                </button>
+              );
+            })}
+          </div>
+          {newAll.length > newItems.length && (
+            <p className="mt-3 text-[11px] text-muted">
+              {newAll.length - newItems.length} hidden by the instrument filter ·{" "}
+              <button onClick={() => setInstMask(31)} className="text-fg-2 underline-offset-2 hover:text-fg hover:underline">
+                show all
+              </button>
+            </p>
+          )}
+        </div>
+
+        {newItems.length === 0 ? (
+          <div className="p-6 text-sm leading-relaxed text-fg-2">
+            <p>Nothing new {windowPhrase}.</p>
+            <p className="mt-2 text-xs text-muted">The archive is refreshed from MAST once a day, around 06:30 UTC.</p>
+            {activeWindow !== "7" && newCounts["7"] > 0 && (
+              <button
+                onClick={() => setNewWindow("7")}
+                className="mt-4 rounded-full border border-line px-3 py-1.5 text-xs hover:border-fg"
+              >
+                Show the last 7 days
+              </button>
+            )}
+          </div>
+        ) : (
+          <ul className="min-h-0 flex-1 divide-y divide-line overflow-y-auto">
+            {newItems.map((g) => {
+              const cell = g.cell != null ? cellById.get(g.cell) : undefined;
+              const body = (
+                <div className="flex gap-3.5 px-6 py-4">
+                  <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-sm border border-line bg-ink-2">
+                    {g.jpeg ? (
+                      <Image src={mastFile(g.jpeg)} alt="" fill sizes="56px" quality={50} className="object-cover grayscale" />
+                    ) : (
+                      <span className="absolute inset-0 grid place-items-center">
+                        <span className="h-1.5 w-1.5 rounded-full bg-gold" />
+                      </span>
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <p className="truncate text-sm text-fg">{g.target}</p>
+                      <span className="flex shrink-0 items-center gap-1 font-mono text-[10px] text-gold">
+                        {fmtAgo(g.seen, loadedAt)}
+                        {!cell && <ArrowUpRight className="h-3 w-3 text-muted" />}
+                      </span>
+                    </div>
+                    <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[10px] text-muted">
+                      {g.pid != null && <span>PID {g.pid}</span>}
+                      {INSTRUMENTS.filter((i) => g.mask & i.bit).map((i) => (
+                        <span key={i.key} className="inline-flex items-center gap-1">
+                          <span className="h-1.5 w-1.5 rounded-full" style={{ background: i.color }} />
+                          {i.label}
+                        </span>
+                      ))}
+                      {g.moving && (
+                        <span className="rounded-full border border-line px-1.5 text-[9px] text-fg-2">Solar System</span>
+                      )}
+                    </p>
+                    <p className="mt-1 text-[11.5px] text-fg-2">{typeSummary(g)}</p>
+                    {g.title && <p className="mt-1 line-clamp-2 text-xs leading-snug text-muted">{g.title}</p>}
+                  </div>
+                </div>
+              );
+              return (
+                <li key={g.key}>
+                  {cell ? (
+                    <button
+                      onClick={() => goToNew(g)}
+                      onMouseEnter={() => (hoverIdx.current = cell.idx)}
+                      onMouseLeave={() => (hoverIdx.current = hover ? hover.idx : -1)}
+                      className="block w-full text-left transition hover:bg-white/[0.03]"
+                    >
+                      {body}
+                    </button>
+                  ) : (
+                    // Solar System targets move, so they have no fixed place on this map: open them in the archive.
+                    <a
+                      href={g.pid != null ? `/archive?q=${g.pid}&sort=released` : `/archive?q=${encodeURIComponent(g.target)}`}
+                      className="block transition hover:bg-white/[0.03]"
+                    >
+                      {body}
+                    </a>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </aside>
 
       {/* selected cell panel */}
       <aside

@@ -41,7 +41,11 @@ model Product {
   /// MAST URI of the preview JPEG (images only)
   jpeg_url      String?
   moving        Boolean  @default(false)
+  /// last time the ingest touched the row (every upsert)
   ingested_at   DateTime @default(now()) @db.Timestamptz(6)
+  /// when the product first reached this database; only an insert sets it. NULL for rows stored before
+  /// migration 3 (readers fall back to the release date). Drives "what's new" on the sky map.
+  first_seen    DateTime? @default(now()) @db.Timestamptz(6)
 
   @@index([proposal_id], map: "products_proposal_idx")
   @@index([t_min(sort: Desc)], map: "products_tmin_idx")

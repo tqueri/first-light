@@ -191,28 +191,139 @@ export async function getProductsNear(ra: number, dec: number, radiusDeg = 0.08,
 
 /* ───────────────────────── sky ───────────────────────── */
 
+/** One batch of products that newly reached the site: same programme + target, same UTC day. */
+export type SkyNew = {
+  pid: number | null;
+  target: string;
+  moving: boolean;
+  /** ms since epoch: when the batch reached this database (products.first_seen, or the release date before it existed) */
+  seen: number;
+  /** MJD the data became public */
+  released: number | null;
+  n: number;
+  nImg: number;
+  nSpec: number;
+  nCube: number;
+  nTs: number;
+  mask: number;
+  /** sky cell holding most of the batch, and every cell it touches (ids of the `cells` in the same payload) */
+  cell: number | null;
+  cells: number[];
+  ra: number | null;
+  dec: number | null;
+  jpeg: string | null;
+  title: string | null;
+  pi: string | null;
+};
+
 export type SkyPayload = {
   /** [id, ra, dec, nProducts, nImage, nSpectrum, nCube, nTimeseries, instMask, firstMjd, lastMjd, nPrograms] */
   cells: number[][];
   targets: string[];
+  /** What reached the site in the last 30 days, newest first. In the same payload as `cells` because the
+   *  cron rebuilds sky_cells and renumbers the ids every run. */
+  news: SkyNew[];
   generatedAt: string;
 };
+
+const NEW_DAYS = 30;
+
+/** "Saturn-NorthPole", "Saturn-SouthPole"… → "Saturn"; unrelated names → the first one "+N". */
+function groupLabel(names: string[]): string {
+  const pretty = (s: string) => s.replace(/_/g, " ");
+  if (names.length <= 1) return names[0] ? pretty(names[0]) : "Unnamed target";
+  let prefix = names[0];
+  for (const n of names) while (!n.startsWith(prefix)) prefix = prefix.slice(0, -1);
+  prefix = prefix.replace(/[-_\s]+$/, "");
+  return prefix.length >= 3 ? pretty(prefix) : `${pretty(names[0])} +${names.length - 1}`;
+}
+
+async function getSkyNews(): Promise<SkyNew[]> {
+  const rows = await sql<{
+    pid: number | null; names: string[]; moving: boolean; seen: number; released: number | null; n: number;
+    n_img: number; n_spec: number; n_cube: number; n_ts: number; mask: number; cell: number | null; cells: number[] | null;
+    ra: number | null; dec: number | null; jpeg: string | null; title: string | null; pi: string | null;
+  }>(`
+    with p as (
+      select *, coalesce(first_seen, to_timestamp((release_mjd - 40587) * 86400)) as seen,
+             case when not moving and ra is not null and dec is not null then floor((dec + 90) / 0.2)::int end as dec_bin
+      from products
+      where release_mjd <= extract(epoch from now()) / 86400 + 40587
+        and coalesce(first_seen, to_timestamp((release_mjd - 40587) * 86400)) > now() - make_interval(days => $1)
+    ), b as (
+      -- same binning as rebuildSkyCells()
+      select p.*, s.id as cell
+      from p left join sky_cells s
+        on s.dec_bin = p.dec_bin
+       and s.ra_bin = floor(p.ra * greatest(cos(radians(-90 + (p.dec_bin + 0.5) * 0.2)), 0.01) / 0.2)::int
+    )
+    select proposal_id as pid,
+      (array_agg(distinct target_name) filter (where target_name is not null))[1:8] as names,
+      moving,
+      (extract(epoch from max(seen)) * 1000)::float8 as seen,
+      max(release_mjd) as released,
+      count(*)::int as n,
+      count(*) filter (where product_type = 'image')::int as n_img,
+      count(*) filter (where product_type = 'spectrum')::int as n_spec,
+      count(*) filter (where product_type = 'cube')::int as n_cube,
+      count(*) filter (where product_type = 'timeseries')::int as n_ts,
+      bit_or(case when instrument ilike 'NIRCAM%' then 1 when instrument ilike 'NIRSPEC%' then 2
+                  when instrument ilike 'MIRI%' then 4 when instrument ilike 'NIRISS%' then 8
+                  when instrument ilike 'FGS%' then 16 else 0 end) as mask,
+      mode() within group (order by cell) as cell,
+      array_agg(distinct cell) filter (where cell is not null) as cells,
+      case when not moving then
+        mod((degrees(atan2(avg(sin(radians(ra))), avg(cos(radians(ra))))) + 360)::numeric, 360)::float8 end as ra,
+      case when not moving then avg(dec) end as dec,
+      (array_agg(jpeg_url order by product_type = 'image' desc, em_max desc nulls last)
+        filter (where jpeg_url is not null))[1] as jpeg,
+      max(title) as title,
+      max(proposal_pi) as pi
+    from b
+    group by proposal_id, moving, case when moving then '' else lower(target_name) end, date_trunc('day', seen)
+    order by max(seen) desc, count(*) desc
+  `, [NEW_DAYS]);
+  return rows.map((r) => ({
+    pid: r.pid,
+    target: r.moving || r.ra == null ? groupLabel(r.names ?? []) : displayTarget(r.ra, r.dec!, r.names?.[0]),
+    moving: r.moving,
+    seen: Math.round(r.seen),
+    released: r.released,
+    n: r.n,
+    nImg: r.n_img,
+    nSpec: r.n_spec,
+    nCube: r.n_cube,
+    nTs: r.n_ts,
+    mask: r.mask,
+    cell: r.cell,
+    cells: r.cells ?? [],
+    ra: r.ra == null ? null : Math.round(r.ra * 1000) / 1000,
+    dec: r.dec == null ? null : Math.round(r.dec * 1000) / 1000,
+    jpeg: r.jpeg,
+    title: r.title,
+    pi: r.pi,
+  }));
+}
 
 export async function getSkyPayload(): Promise<SkyPayload> {
   "use cache";
   cacheLife("hours");
   cacheTag("mast");
-  const rows = await sql<{
-    id: number; ra: number; dec: number; n_products: number; n_image: number; n_spectrum: number; n_cube: number;
-    n_timeseries: number; inst_mask: number; first_mjd: number | null; last_mjd: number | null; n_programs: number;
-    target: string | null;
-  }>(`select * from sky_cells order by first_mjd nulls last`);
+  const [rows, news] = await Promise.all([
+    sql<{
+      id: number; ra: number; dec: number; n_products: number; n_image: number; n_spectrum: number; n_cube: number;
+      n_timeseries: number; inst_mask: number; first_mjd: number | null; last_mjd: number | null; n_programs: number;
+      target: string | null;
+    }>(`select * from sky_cells order by first_mjd nulls last`),
+    getSkyNews(),
+  ]);
   const r3 = (n: number) => Math.round(n * 1000) / 1000;
   const r1 = (n: number | null) => (n == null ? 0 : Math.round(n * 10) / 10);
   return {
     cells: rows.map((c) => [c.id, r3(c.ra), r3(c.dec), c.n_products, c.n_image, c.n_spectrum, c.n_cube, c.n_timeseries,
       c.inst_mask, r1(c.first_mjd), r1(c.last_mjd), c.n_programs]),
     targets: rows.map((c) => displayTarget(c.ra, c.dec, c.target)),
+    news,
     generatedAt: new Date().toISOString(),
   };
 }
