@@ -16,7 +16,8 @@
     "ingest:mast": "tsx scripts/with-db.mts tsx scripts/ingest-mast.mts",
     "ingest:gallery": "tsx scripts/with-db.mts tsx scripts/ingest-gallery.mts",
     "ingest:exo": "tsx scripts/with-db.mts tsx scripts/ingest-exo.mts",
-    "ingest": "pnpm ingest:gallery && pnpm ingest:exo && pnpm ingest:mast",
+    "ingest:avm": "tsx scripts/with-db.mts tsx scripts/ingest-avm.mts",
+    "ingest": "pnpm ingest:gallery && pnpm ingest:avm && pnpm ingest:exo && pnpm ingest:mast",
     "lab:build": "tsx scripts/with-db.mts tsx scripts/build-lab.mts"
   },
   "dependencies": {

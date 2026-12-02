@@ -15,6 +15,7 @@ import { revalidateTag } from "next/cache";
 import { after, type NextRequest } from "next/server";
 import { writeCaptions } from "@/lib/captions";
 import { db as getDb } from "@/lib/db";
+import { backfillWcs } from "@/lib/ingest/avm";
 import { fetchImage, listTop100, saveGalleryImage } from "@/lib/ingest/esa";
 import { ingestPlanets, ingestSpectra } from "@/lib/ingest/exo";
 import { incremental, rebuildSkyCells } from "@/lib/ingest/mast";
@@ -80,8 +81,10 @@ export async function GET(req: NextRequest) {
       await saveGalleryImage(db, img, { overwrite: false });
       added++;
     }
-    report.gallery = { added };
-    if (added) expire("gallery");
+    // sky geometry (AVM) of new images, and of older ones still missing it, a few per run
+    const wcs = await backfillWcs(db, 30, (m) => log.push(m));
+    report.gallery = { added, wcs: wcs.done };
+    if (added || wcs.done) expire("gallery");
   } catch (e) {
     report.galleryError = (e as Error).message;
   }

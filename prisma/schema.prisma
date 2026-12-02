@@ -134,6 +134,10 @@ model GalleryImage {
   orientation   String?
   /// [{ name, color, instrument, … }]
   filters       Json      @default("[]")
+  /// Sky geometry embedded in the image file (AVM): { ra, dec, fx, fy, w, h, rot, flip }. ra/dec is the
+  /// reference point, at fraction (fx from the left, fy from the bottom) of the image, which is often not
+  /// its centre; w/h in degrees. {} when the file carries none. See src/lib/ingest/avm.ts.
+  wcs           Json?
   ingested_at   DateTime  @default(now()) @db.Timestamptz(6)
 
   @@map("gallery_images")

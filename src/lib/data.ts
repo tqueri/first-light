@@ -2,6 +2,7 @@ import { cacheLife, cacheTag } from "next/cache";
 import { db, sql } from "./db";
 
 export { INSTRUMENTS, instrumentOf } from "./instruments";
+import type { Wcs } from "./ingest/avm";
 import { kindOf } from "./kinds";
 import { displayTarget } from "./sky-math";
 
@@ -212,6 +213,8 @@ export type SkyNew = {
   seen: number;
   /** MJD the data became public */
   released: number | null;
+  /** MJD of the latest exposure in the batch */
+  observed: number | null;
   n: number;
   nImg: number;
   nSpec: number;
@@ -257,13 +260,28 @@ export type SkyPayload = {
   generatedAt: string;
 };
 
+/**
+ * Sky position of a picture's centre from its embedded geometry: the reference point is at (fx, fy) of the
+ * image, so step from it to (0.5, 0.5) along the image's right/up axes (same conventions as the sky map).
+ */
+function wcsCentre(w: Wcs): [number, number] {
+  const R = Math.PI / 180;
+  const a = w.ra * R, d = w.dec * R, t = w.rot * R;
+  const E = [-Math.sin(a), 0, -Math.cos(a)];
+  const N = [-Math.sin(d) * Math.cos(a), Math.cos(d), Math.sin(d) * Math.sin(a)];
+  const C = [Math.cos(d) * Math.cos(a), Math.sin(d), -Math.cos(d) * Math.sin(a)];
+  const du = Math.tan((0.5 - w.fx) * w.w * R), dv = Math.tan((0.5 - w.fy) * w.h * R);
+  const v = C.map((c, i) => c + (-E[i] * Math.cos(t) - N[i] * Math.sin(t)) * du + (N[i] * Math.cos(t) - E[i] * Math.sin(t)) * dv);
+  return [((Math.atan2(-v[2], v[0]) / R) % 360 + 360) % 360, Math.asin(v[1] / Math.hypot(v[0], v[1], v[2])) / R];
+}
+
 /** Gallery images that can be placed on the sky: Webb pictures (not Hubble-only), no annotated versions. */
 async function getSkyPictures(): Promise<SkyPicture[]> {
   const rows = await sql<{
     id: string; title: string; credit: string | null; ra_deg: number; dec_deg: number; fov: string; orientation: string;
-    width: number | null; height: number | null;
+    width: number | null; height: number | null; wcs: Partial<Wcs> | null;
   }>(
-    `select id, title, credit, ra_deg, dec_deg, fov, orientation, width, height from gallery_images
+    `select id, title, credit, ra_deg, dec_deg, fov, orientation, width, height, wcs from gallery_images
      where ${GALLERY_WHERE} and ra_deg is not null and dec_deg is not null and fov is not null and orientation is not null
      order by rank`,
   );
@@ -271,6 +289,15 @@ async function getSkyPictures(): Promise<SkyPicture[]> {
   for (const r of rows) {
     if (/hubble/i.test(r.title) && !/webb/i.test(r.title)) continue;
     if (/annotated|compass|label|comparison|crop/i.test(r.title)) continue;
+    const wcs = r.wcs && typeof r.wcs.ra === "number" ? (r.wcs as Wcs) : null;
+    if (wcs?.flip) continue; // mirrored images: orientation handling not verified, leave them out
+    if (wcs) {
+      // exact geometry from the image file
+      const [ra, dec] = wcsCentre(wcs);
+      out.push({ id: r.id, title: r.title, credit: r.credit, ra, dec, w: wcs.w, h: wcs.h, rot: wcs.rot });
+      continue;
+    }
+    // fallback: the page's position, assumed to be the centre (it is the reference point, often a few ″ off)
     const f = /([\d.]+)\s*x\s*([\d.]+)\s*(arcmin|arcsec|deg)/i.exec(r.fov);
     const o = /north is\s*([\d.]+)\s*°?\s*(left|right)/i.exec(r.orientation);
     if (!f || !o) continue;
@@ -299,7 +326,7 @@ function groupLabel(names: string[]): string {
 
 async function getSkyNews(): Promise<SkyNew[]> {
   const rows = await sql<{
-    pid: number | null; names: string[]; moving: boolean; seen: number; released: number | null; n: number;
+    pid: number | null; names: string[]; moving: boolean; seen: number; released: number | null; observed: number | null; n: number;
     n_img: number; n_spec: number; n_cube: number; n_ts: number; mask: number; cell: number | null; cells: number[] | null;
     ra: number | null; dec: number | null; jpeg: string | null; title: string | null; pi: string | null;
     tclass: string | null; caption: string | null;
@@ -333,9 +360,10 @@ async function getSkyNews(): Promise<SkyNew[]> {
                   when instrument ilike 'FGS%' then 16 else 0 end) as mask,
       mode() within group (order by cell) as cell,
       array_agg(distinct cell) filter (where cell is not null) as cells,
-      case when not moving then
-        mod((degrees(atan2(avg(sin(radians(ra))), avg(cos(radians(ra))))) + 360)::numeric, 360)::float8 end as ra,
-      case when not moving then avg(dec) end as dec,
+      -- for Solar System targets: where Webb was pointing at the time (they move on)
+      mod((degrees(atan2(avg(sin(radians(ra))), avg(cos(radians(ra))))) + 360)::numeric, 360)::float8 as ra,
+      avg(dec) as dec,
+      max(t_min) as observed,
       (array_agg(jpeg_url order by product_type = 'image' desc, em_max desc nulls last)
         filter (where jpeg_url is not null))[1] as jpeg,
       max(title) as title,
@@ -352,6 +380,7 @@ async function getSkyNews(): Promise<SkyNew[]> {
     moving: r.moving,
     seen: Math.round(r.seen),
     released: r.released,
+    observed: r.observed,
     n: r.n,
     nImg: r.n_img,
     nSpec: r.n_spec,

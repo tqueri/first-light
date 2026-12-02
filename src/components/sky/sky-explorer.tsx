@@ -12,7 +12,7 @@ import { bvToRgb, decToDms, galacticToRaDec, raDecToVec, raToHms, SKY_PRESETS, v
 
 /* ───────────────────────── types ───────────────────────── */
 
-type Payload = { cells: number[][]; targets: string[]; news?: SkyNew[]; pictures?: SkyPicture[] };
+type Payload = { cells: number[][]; targets: string[]; news?: SkyNew[]; pictures?: SkyPicture[]; generatedAt?: string };
 type Cell = {
   idx: number; id: number; ra: number; dec: number; n: number; nImg: number; nSpec: number; nCube: number; nTs: number;
   mask: number; first: number; last: number; nProg: number; target: string;
@@ -68,6 +68,7 @@ function mergeNews(groups: SkyNew[]): NewItem[] {
     m.mask |= g.mask;
     m.seen = Math.max(m.seen, g.seen);
     m.released = Math.max(m.released ?? 0, g.released ?? 0) || null;
+    m.observed = Math.max(m.observed ?? 0, g.observed ?? 0) || null;
     m.cells = [...new Set([...m.cells, ...g.cells])];
     m.jpeg ??= g.jpeg;
   }
@@ -447,11 +448,17 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
   const [timeMjd, setTimeMjd] = useState<number | null>(null);
   const [news, setNews] = useState<SkyNew[]>([]);
   const [loadedAt, setLoadedAt] = useState(0);
+  /** version of the sky payload: cell ids are only valid within one version (the cron renumbers them) */
+  const [skyVersion, setSkyVersion] = useState("");
   const [lastVisit, setLastVisit] = useState<number | null>(null);
   const [newOpen, setNewOpen] = useState(false);
   const [newWindow, setNewWindow] = useState<NewWindow | null>(null);
   const [pictures, setPictures] = useState<SkyPicture[]>([]);
   const [picture, setPicture] = useState<SkyPicture | null>(null);
+  /** A "What's new" item with no fixed cell (Solar System targets): marked where Webb pointed at the time. */
+  const [pin, setPin] = useState<NewItem | null>(null);
+  const pinRef = useRef<{ ra: number; dec: number } | null>(null);
+  const pinElRef = useRef<HTMLDivElement>(null);
   const newModeRef = useRef(0);
 
   // Mutable scene state shared with the render loop (no re-renders per frame).
@@ -787,6 +794,20 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
           l.el.style.transform = `translate(${((tmpV.x + 1) / 2) * w}px, ${((1 - tmpV.y) / 2) * h}px) translate(-50%, -50%)`;
         }
 
+        // pin for a moving target picked in "What's new"
+        const pinEl = pinElRef.current;
+        if (pinEl) {
+          const pp = pinRef.current;
+          let shown = false;
+          if (pp) {
+            raDecToVec(pp.ra, pp.dec, tmpA);
+            tmpV.set(tmpA[0], tmpA[1], tmpA[2]).project(camera);
+            shown = tmpV.z <= 1 && Math.abs(tmpV.x) < 1.2 && Math.abs(tmpV.y) < 1.2;
+            if (shown) pinEl.style.transform = `translate(${((tmpV.x + 1) / 2) * w}px, ${((1 - tmpV.y) / 2) * h}px) translate(-50%, -50%)`;
+          }
+          pinEl.style.opacity = shown ? "1" : "0";
+        }
+
         // HUD readout (throttled)
         if (now - lastUi > 80) {
           lastUi = now;
@@ -848,6 +869,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
         setPictures(p.pictures ?? []);
         setNews(p.news ?? []);
         setLoadedAt(Date.now());
+        setSkyVersion(p.generatedAt ?? "");
         setLastVisit(since);
         setCells(list);
       } catch (e) {
@@ -889,12 +911,12 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
     selectedIdx.current = selected ? selected.idx : -1;
     if (!selected) return;
     const ctrl = new AbortController();
-    fetch(`/api/sky/cell?id=${selected.id}`, { signal: ctrl.signal })
+    fetch(`/api/sky/cell?id=${selected.id}&v=${encodeURIComponent(skyVersion)}`, { signal: ctrl.signal })
       .then((r) => r.json() as Promise<Detail>)
       .then((data) => setDetailEntry({ id: selected.id, data }))
       .catch(() => {});
     return () => ctrl.abort();
-  }, [selected]);
+  }, [selected, skyVersion]);
   const detail = selected && detailEntry?.id === selected.id ? detailEntry.data : null;
 
   /* ─── interaction ─── */
@@ -982,6 +1004,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
     (p: SkyPicture) => {
       const mount = mountRef.current;
       flyTo(p.ra, p.dec, fovFor(p, mount ? mount.clientWidth / Math.max(1, mount.clientHeight) : 1.6));
+      setPin(null);
       setPicture(p);
     },
     [flyTo],
@@ -1046,7 +1069,10 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
         const hit = pickPicture(e.clientX, e.clientY);
         if (hit) {
           if (hit.marker) framePicture(hit.p);
-          else setPicture(hit.p);
+          else {
+            setPin(null);
+            setPicture(hit.p);
+          }
           return;
         }
         const c = pick(e.clientX, e.clientY);
@@ -1241,11 +1267,22 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
   };
   const goToNew = (g: NewItem) => {
     const cell = g.cell != null ? cellById.get(g.cell) : undefined;
-    if (!cell) return;
-    flyTo(cell.ra, cell.dec, 2.5);
-    setSelected(cell);
+    if (cell) {
+      setPin(null);
+      flyTo(cell.ra, cell.dec, 2.5);
+      setSelected(cell);
+    } else if (g.ra != null && g.dec != null) {
+      // Planets, moons, asteroids: no fixed cell, so mark where Webb was pointing when it observed them.
+      setSelected(null);
+      setPicture(null);
+      setPin(g);
+      flyTo(g.ra, g.dec, 1.5);
+    } else return;
     if (window.matchMedia("(max-width: 767px)").matches) setNewOpen(false);
   };
+  useEffect(() => {
+    pinRef.current = pin && pin.ra != null && pin.dec != null ? { ra: pin.ra, dec: pin.dec } : null;
+  }, [pin]);
   const windowPhrase =
     activeWindow === "visit"
       ? lastVisit != null
@@ -1345,6 +1382,49 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
           ))}
         </div>
       </div>
+
+      {/* moving target picked in "What's new": a pulsing pin where Webb pointed, and a card that explains it */}
+      <div ref={pinElRef} className="pointer-events-none absolute left-0 top-0 opacity-0" aria-hidden>
+        <span className="block h-14 w-14 animate-ping rounded-full border-2 border-gold/80" />
+        <span className="absolute inset-0 m-auto block h-3 w-3 rounded-full bg-gold shadow-[0_0_12px_#f2c46d]" />
+      </div>
+      {pin && (
+        <div className="glass absolute bottom-[124px] left-1/2 z-10 w-[min(440px,calc(100%-2.5rem))] -translate-x-1/2 rounded-xl p-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="eyebrow">{pin.kind ?? "Solar System object"}</p>
+              <p className="mt-1.5 text-sm leading-snug">{pin.target}</p>
+              {pin.caption && <p className="mt-1.5 text-xs leading-snug text-fg-2">{pin.caption}</p>}
+              <p className="mt-2 text-[11px] leading-relaxed text-muted">
+                Planets, moons and asteroids move across the sky, so this marks where Webb was pointing when it
+                observed {pin.target}
+                {pin.observed ? ` (${fmtDate(pin.observed)})` : ""}. Webb follows moving targets as they go.
+              </p>
+            </div>
+            <button
+              onClick={() => setPin(null)}
+              className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line hover:border-fg"
+              aria-label="Close"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2 text-xs">
+            <button
+              onClick={() => pin.ra != null && pin.dec != null && flyTo(pin.ra, pin.dec, 1.5)}
+              className="rounded-full border border-line px-3 py-1.5 hover:border-fg"
+            >
+              Centre on it
+            </button>
+            <a
+              href={pin.pid != null ? `/archive?q=${pin.pid}&sort=released` : `/archive?q=${encodeURIComponent(pin.target)}`}
+              className="inline-flex items-center gap-1 rounded-full bg-fg px-3 py-1.5 text-ink hover:bg-gold"
+            >
+              See the data <ArrowUpRight className="h-3.5 w-3.5" />
+            </a>
+          </div>
+        </div>
+      )}
 
       {/* colour pictures: the credit line (mandatory, CC BY) of the picture in view, and the clicked picture's card */}
       <p
@@ -1652,7 +1732,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
                       <p className="truncate text-sm text-fg">{g.target}</p>
                       <span className="flex shrink-0 items-center gap-1 font-mono text-[10px] text-gold">
                         {fmtAgo(g.seen, loadedAt)}
-                        {!cell && <ArrowUpRight className="h-3 w-3 text-muted" />}
+                        {!cell && g.ra == null && <ArrowUpRight className="h-3 w-3 text-muted" />}
                       </span>
                     </div>
                     {(g.kind || g.moving) && (
@@ -1683,17 +1763,17 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
               );
               return (
                 <li key={g.key}>
-                  {cell ? (
+                  {cell || (g.ra != null && g.dec != null) ? (
                     <button
                       onClick={() => goToNew(g)}
-                      onMouseEnter={() => (hoverIdx.current = cell.idx)}
+                      onMouseEnter={() => cell && (hoverIdx.current = cell.idx)}
                       onMouseLeave={() => (hoverIdx.current = hover ? hover.idx : -1)}
                       className="block w-full text-left transition hover:bg-white/[0.03]"
                     >
                       {body}
                     </button>
                   ) : (
-                    // Solar System targets move, so they have no fixed place on this map: open them in the archive.
+                    // nothing to show on the map (no position at all): open it in the archive
                     <a
                       href={g.pid != null ? `/archive?q=${g.pid}&sort=released` : `/archive?q=${encodeURIComponent(g.target)}`}
                       className="block transition hover:bg-white/[0.03]"
