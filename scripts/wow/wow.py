@@ -161,7 +161,7 @@ def frame_class(N: dict) -> str:
     sig = noise_sigma(np.where(V, Lw, np.nan)) or 1.0
     big = nsmooth_wide(Lw, V, max(8.0, min(Lw.shape) / 30))[V] / sig
     return "nebula" if big.size and float(np.percentile(big, 90)) > 25 else "sparse"
-VERSION = 6
+VERSION = 7
 
 # ───────────────────────── download ─────────────────────────
 
@@ -819,11 +819,12 @@ def normalise(layers: list[np.ndarray], used: list[dict], scale_px: float, fine:
 
 
 def neutral_sky(out: np.ndarray, V: np.ndarray, cells: int = 24) -> np.ndarray:
-    """Make the empty sky neutral and even, as the people who make Webb's pictures do: the darkest pixels of each
-    patch (~1/24 of the frame) give its sky level and colour; where that level is close to the frame's sky (a patch
-    of mostly empty sky, not a nebula), its colour cast is removed and its level matched to the rest. This hides the
-    tinted, slightly brighter or darker rectangles a detector can leave. Only pixels near the local sky level are
-    changed: anything clearly brighter (a galaxy, a wisp of nebula) keeps its colour."""
+    """Make the empty sky neutral, as the people who make Webb's pictures do: the darkest pixels of each patch
+    (~1/24 of the frame) give its sky level and colour; where that level is close to the frame's sky (a patch of
+    mostly empty sky, not a nebula), its colour cast is removed. This hides the
+    tinted rectangles a detector can leave. Only the colour changes, never the brightness (matching levels too
+    turned faint glow into blotches), and only near the local sky level: anything clearly brighter (a galaxy, a
+    wisp of nebula) keeps its colour."""
     H, W = V.shape
     c = max(16, min(H, W) // cells)
     gh, gw = -(-H // c), -(-W // c)
@@ -844,18 +845,18 @@ def neutral_sky(out: np.ndarray, V: np.ndarray, cells: int = 24) -> np.ndarray:
     ok = (cnt >= 0.3 * c * c) & np.isfinite(lvl)
     if ok.sum() < 4:
         return out
-    Yg = float(np.median(lvl[ok]))
+    Yg = float(np.percentile(lvl[ok], 25))  # the sky, even when a galaxy or a cloud fills most of the frame
     wc = np.where(ok, 1 - smoothstep(lvl - Yg, 0.03, 0.08), 0)
     tint = meds - meds.mean(axis=0, keepdims=True)
     # a patch's cast relative to the frame's own sky colour is a detector's doing; the frame-wide colour may be a
     # faint haze of real light (dust glowing over the whole field): only half of it is neutralised
     glob = np.array([np.median(t[ok]) for t in tint])[:, None, None]
     tint = ((tint - glob) + 0.5 * glob) * wc[None]
-    shift = (lvl - Yg) * wc
     up = lambda a: upsample(np.where(ok, a, np.nan).astype(np.float32), (H, W), c, order=1)  # noqa: E731
-    L, D = up(lvl), up(shift)
-    wp = 1 - smoothstep(Y - L, 0.03, 0.12)
-    corr = np.stack([up(t) for t in tint]) + D[None]
+    L = up(lvl)
+    # which pixels are "sky" is decided on a smoothed copy: deciding pixel by pixel turns the noise into blotches
+    wp = 1 - smoothstep(ndi.gaussian_filter(Y, 3.0) - L, 0.03, 0.12)
+    corr = np.stack([up(t) for t in tint])
     return np.clip(out - corr * wp[None], 0, None)
 
 
