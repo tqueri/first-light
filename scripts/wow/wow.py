@@ -12,10 +12,14 @@ For each job from scripts/wow/jobs.mts this does what the people who make Webb's
   5. colour by wavelength (shortest blue -> longest red, chromatic order), white stays white,
   6. one arcsinh stretch on the combined brightness that keeps the colour of bright cores (Lupton et al.),
   7. noise reduction where the signal is faint (luminance and, more strongly, colour noise),
-  8. score the result and reject what is only noise.
+  8. score the result and reject what is only noise,
+  9. for the pictures that are kept and whose data is finer than that working grid: read the filters again close to
+     Webb's own pixels and put their small-scale detail back (refine): the look stays the calibrated one, the
+     sharpness is the telescope's. No upscaling: where the data has no fine detail the picture is just enlarged.
 
-Output: <out>/<g>/{256,1024,2048}.webp (row 0 = top of the sky image, like MAST previews) and one JSON line per
-job in <out>/results.jsonl. Resumable: jobs already in results.jsonl are skipped.
+Output: <out>/<g>/{256,1024,2048}.webp, plus 4096.webp where Webb's data is that fine, and c<size>.webp (the clean
+rectangle shown in the gallery); row 0 = top of the sky image, like MAST previews. One JSON line per job in
+<out>/results.jsonl. Resumable: jobs already in results.jsonl are skipped.
 
   .venv/Scripts/python scripts/wow/wow.py [--workers 4] [--only g1,g2] [--limit N]
 """
@@ -25,10 +29,11 @@ import argparse
 import json
 import math
 import os
+import threading
 import time
 import traceback
 import warnings
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 
 import numpy as np
 import requests
@@ -38,6 +43,7 @@ from astropy.wcs.utils import proj_plane_pixel_scales
 from PIL import Image
 from requests.adapters import HTTPAdapter
 from scipy import ndimage as ndi
+from scipy.interpolate import RectBivariateSpline
 from skimage.color import lab2rgb, rgb2lab
 from skimage.restoration import denoise_nl_means
 from urllib3.util.retry import Retry
@@ -49,6 +55,12 @@ S3 = "https://stpubdata.s3.amazonaws.com/jwst/public"
 MAST = "https://mast.stsci.edu/portal/Download/file?uri=mast:JWST/product"
 BLOCK = 2880
 SIZES = (2048, 1024, 256)
+DETAIL_SIDE = 4096  # the detail grid keeps at least this many pixels on the long side when Webb's data has them
+DETAIL_PIXELS = 26e6  # … within this many pixels (memory)
+BIG = 4096  # largest file written, when the data is that fine (pictures up to BIG_MIN px stay at SIZES[0])
+BIG_MIN = 2560
+FETCH_THREADS = 3  # filters of one picture downloaded at the same time
+GRID = 32  # lattice (pixels) the mapping between two filters is worked out on
 # The look: how far the picture is pushed (palette softness, brightness, colour, local contrast).
 # Nebula-filled frames keep their faint glow (low black point), stars are shrunk and whitened, local contrast
 # and saturation are pushed like the official pictures; empty-sky frames keep a dark, clean background.
@@ -149,22 +161,24 @@ def frame_class(N: dict) -> str:
     sig = noise_sigma(np.where(V, Lw, np.nan)) or 1.0
     big = nsmooth_wide(Lw, V, max(8.0, min(Lw.shape) / 30))[V] / sig
     return "nebula" if big.size and float(np.percentile(big, 90)) > 25 else "sparse"
-VERSION = 4
+VERSION = 5
 
 # ───────────────────────── download ─────────────────────────
 
-_session: requests.Session | None = None
+_local = threading.local()
+_align = threading.Lock()
 
 
 def session() -> requests.Session:
-    global _session
-    if _session is None:
+    """One HTTP session per thread (the filters of a picture download side by side)."""
+    s = getattr(_local, "session", None)
+    if s is None:
         s = requests.Session()
         retry = Retry(total=5, backoff_factor=2, status_forcelist=(429, 500, 502, 503, 504), allowed_methods=("GET",))
         s.mount("https://", HTTPAdapter(max_retries=retry))
         s.headers["User-Agent"] = "deepframe-sky-tiles/1"
-        _session = s
-    return _session
+        _local.session = s
+    return s
 
 
 def sources(obs_id: str) -> list[str]:
@@ -509,34 +523,46 @@ def palette(ums: list[float], look: dict | None = None) -> np.ndarray:
 # ───────────────────────── one picture ─────────────────────────
 
 
-def prepare(job: dict, maxside: int = SIZES[0], log=print) -> dict:
-    """Fetch and align: every filter on the reference grid (cached per filter in WOW_LAYER_CACHE)."""
+def bin_base(n1: int, n2: int, maxside: int = SIZES[0]) -> int:
+    """Block size of the grid the look is worked out on (long side ≤ maxside)."""
+    return max(1, math.ceil(max(n1, n2) / maxside))
+
+
+def bin_detail(n1: int, n2: int) -> int:
+    """Block size of the grid the fine detail is taken from: as close to Webb's own pixels as memory allows."""
+    B = max(1, max(n1, n2) // DETAIL_SIDE)
+    while (n1 / B) * (n2 / B) > DETAIL_PIXELS:
+        B += 1
+    return B
+
+
+def prepare(job: dict, maxside: int = SIZES[0], log=print, detail: bool = False) -> dict:
+    """Fetch and align: every filter on the reference grid (cached per filter in WOW_LAYER_CACHE; the detail grid,
+    see bin_detail, only in WOW_DETAIL_CACHE when set: it is large)."""
     g = job["g"]
     ref = job["ref"]
     ref_url, ref_hdr, _ = fetch(ref["obs_id"])
     n1, n2 = ref_hdr["NAXIS1"], ref_hdr["NAXIS2"]
     wcs_ref = WCS(ref_hdr).celestial
-    B = max(1, math.ceil(max(n1, n2) / maxside))
+    B = bin_detail(n1, n2) if detail else bin_base(n1, n2, maxside)
     W, H = -(-n1 // B), -(-n2 // B)
     scale_ref = float(np.mean(proj_plane_pixel_scales(wcs_ref)))
-    X, Y = np.meshgrid(np.arange(W) * B + (B - 1) / 2, np.arange(H) * B + (B - 1) / 2)
+    # where each pixel of the grid falls in another filter's image: worked out exactly on a coarse lattice and
+    # interpolated (both images are flat projections of the same patch of sky, so the mapping is very smooth)
+    gy, gx = np.arange(0, H + GRID, GRID, dtype=float), np.arange(0, W + GRID, GRID, dtype=float)
+    ky, kx = min(3, len(gy) - 1), min(3, len(gx) - 1)
+    X, Y = np.meshgrid(gx * B + (B - 1) / 2, gy * B + (B - 1) / 2)
     ra, dec = wcs_ref.wcs_pix2world(X, Y, 0)
     del X, Y
 
     layers, used, nbytes = [], [], 0
-    cache = os.environ.get("WOW_LAYER_CACHE")
+    cache = os.environ.get("WOW_DETAIL_CACHE" if detail else "WOW_LAYER_CACHE")
     cfile = os.path.join(cache, f"{g}.npz") if cache else None
     cached: dict[str, tuple[np.ndarray, dict]] = {}
     if cfile and os.path.exists(cfile):
         with np.load(cfile, allow_pickle=True) as z:  # closed before the file is replaced (Windows)
             cached = {u["obs_id"]: (np.array(L), u) for L, u in zip(z["layers"], z["used"]) if L.shape == (H, W)}
-    fresh = False
-    for f in job["filters"]:
-        if f["obs_id"] in cached:
-            L, u = cached[f["obs_id"]]
-            layers.append(L)
-            used.append(u)
-            continue
+    def one(f: dict) -> tuple[np.ndarray, int] | None:
         try:
             url, hdr, off = (ref_url, ref_hdr, None) if f["obs_id"] == ref["obs_id"] else fetch(f["obs_id"])
             if off is None:
@@ -548,23 +574,39 @@ def prepare(job: dict, maxside: int = SIZES[0], log=print) -> dict:
             scale = float(np.mean(proj_plane_pixel_scales(wcs)))
             b = max(1, int(B * scale_ref / scale + 1e-6))
             A = read_binned(url, off, m1, m2, b)
-            nbytes += m1 * m2 * 4
             if f["obs_id"] == ref["obs_id"] and b == B:
                 L = A  # same grid
             else:
                 xs, ys = wcs.wcs_world2pix(ra, dec, 0)
-                xb, yb = (xs - (b - 1) / 2) / b, (ys - (b - 1) / 2) / b
-                ok = np.isfinite(A)
-                v = ndi.map_coordinates(np.where(ok, A, 0).astype(np.float32), [yb, xb], order=1, mode="constant", cval=0)
-                m = ndi.map_coordinates(ok.astype(np.float32), [yb, xb], order=1, mode="constant", cval=0)
-                L = np.where(m > 0.7, v / np.maximum(m, 1e-6), np.nan).astype(np.float32)
-            if np.isfinite(L).mean() < 0.02:
-                continue
-            layers.append(L)
-            used.append(f)
-            fresh = True
+                with _align:  # one at a time: the coordinate arrays are large
+                    rows, cols = np.arange(H, dtype=float), np.arange(W, dtype=float)
+                    xb = RectBivariateSpline(gy, gx, (xs - (b - 1) / 2) / b, kx=kx, ky=ky)(rows, cols).astype(np.float32)
+                    yb = RectBivariateSpline(gy, gx, (ys - (b - 1) / 2) / b, kx=kx, ky=ky)(rows, cols).astype(np.float32)
+                    ok = np.isfinite(A)
+                    v = ndi.map_coordinates(np.where(ok, A, 0).astype(np.float32), [yb, xb], order=1, mode="constant", cval=0)
+                    m = ndi.map_coordinates(ok.astype(np.float32), [yb, xb], order=1, mode="constant", cval=0)
+                    del xb, yb
+                    L = np.where(m > 0.7, v / np.maximum(m, 1e-6), np.nan).astype(np.float32)
+            return (L, m1 * m2 * 4) if np.isfinite(L).mean() >= 0.02 else None
         except Exception as e:  # noqa: BLE001 - a missing filter is not fatal
             log(f"  {g}: skipped {f['filter']}: {e}")
+            return None
+
+    todo = [f for f in job["filters"] if f["obs_id"] not in cached]
+    with ThreadPoolExecutor(max_workers=FETCH_THREADS) as ex:  # network-bound: side by side
+        got = dict(zip([f["obs_id"] for f in todo], ex.map(one, todo)))
+    fresh = False
+    for f in job["filters"]:
+        if f["obs_id"] in cached:
+            L, u = cached[f["obs_id"]]
+            layers.append(L)
+            used.append(u)
+        elif got.get(f["obs_id"]) is not None:
+            L, nb = got[f["obs_id"]]
+            layers.append(L)
+            used.append(f)
+            nbytes += nb
+            fresh = True
     if not layers:
         raise IOError("no usable filter")
     if cfile and fresh:
@@ -574,7 +616,7 @@ def prepare(job: dict, maxside: int = SIZES[0], log=print) -> dict:
         allU = used + [u for _, u in keep]
         np.savez(cfile + ".tmp.npz", layers=np.stack(allL), used=np.array(allU, dtype=object))
         os.replace(cfile + ".tmp.npz", cfile)
-    return {"layers": layers, "used": used, "nbytes": nbytes, "scale_px": scale_ref * B * 3600}
+    return {"layers": layers, "used": used, "nbytes": nbytes, "scale_px": scale_ref * B * 3600, "B": B, "n": (n1, n2)}
 
 
 def render(layers: list[np.ndarray], used: list[dict], scale_px: float, look: dict | None = None) -> dict:
@@ -590,7 +632,7 @@ def render(layers: list[np.ndarray], used: list[dict], scale_px: float, look: di
 def normalise(layers: list[np.ndarray], used: list[dict], scale_px: float, fine: bool = False) -> dict:
     """What does not depend on the look: background, noise, balance, gaps."""
     # ── per filter: sky background (coarse mesh), noise ──
-    subs, sigs = [], []
+    subs, sigs, bgs = [], [], []
     for L in layers:
         # detector and mosaic edges are unreliable (glow, partial exposures): trim ~1″ (but not around the
         # small holes of saturated star cores)
@@ -600,7 +642,9 @@ def normalise(layers: list[np.ndarray], used: list[dict], scale_px: float, fine:
         fin = np.isfinite(L)
         V = (ndi.distance_transform_edt(fin) > max(2.0, 1.0 / (scale_px))) & fin
         x = np.where(V, L, np.nan)
-        x = x - sky_background(x, V, fine)
+        bg = sky_background(x, V, fine)
+        bgs.append(bg)
+        x = x - bg
         sg = noise_sigma(x)
         sg = sg if math.isfinite(sg) and sg > 0 else 1.0
         # far below the sky noise is not light: saturated star centres can come out strongly negative
@@ -621,7 +665,7 @@ def normalise(layers: list[np.ndarray], used: list[dict], scale_px: float, fine:
         x0 = np.where(v, x, 0).astype(np.float32)
         s7, s15 = ndi.uniform_filter(x0, 7) * 49, ndi.uniform_filter(x0, 15) * 225
         return s7 - 49 * (s15 - s7) / (225 - 49)
-    norm, nsig = [], []
+    norm, nsig, gain = [], [], []
     for x, s, h, f in zip(subs, sigs, hps, used):
         if balance == "stars":
             ref_level = float(np.median(ap_flux(x, np.isfinite(x))[peaks]))
@@ -632,6 +676,7 @@ def normalise(layers: list[np.ndarray], used: list[dict], scale_px: float, fine:
         ref_level = max(ref_level, 1e-12)
         w = LOOK["nb"] if f["filter"].endswith("N") else 1.0
         norm.append(w * x / ref_level)
+        gain.append(w / ref_level)
         nsig.append(w * s / ref_level)
     n = len(norm)
     valid = [np.isfinite(x) for x in norm]
@@ -658,7 +703,7 @@ def normalise(layers: list[np.ndarray], used: list[dict], scale_px: float, fine:
     if frac_valid < 0.02:
         raise IOError("filters do not overlap")
 
-    return {"norm": norm, "nsig": nsig, "V": V, "n": n, "used": used, "frac_valid": frac_valid, "balance": balance}
+    return {"norm": norm, "nsig": nsig, "V": V, "n": n, "used": used, "frac_valid": frac_valid, "balance": balance, "bg": bgs, "gain": gain}
 
 
 def colourise(N: dict, look: dict | None = None) -> dict:
@@ -754,10 +799,99 @@ def colourise(N: dict, look: dict | None = None) -> dict:
             out[c][core] = fillv[core]
         V = V | core
 
-    return {"out": out, "V": V, "depth": depth, "t": t, "norm": norm, "n": n, "lum": Y, "frac_valid": frac_valid, "k": k, "balance": balance, "cls": cls}
+    return {"out": out, "V": V, "depth": depth, "t": t, "norm": norm, "n": n, "lum": Y, "frac_valid": frac_valid, "k": k, "balance": balance, "cls": cls,
+            "tone": {"sig": sig, "T": T, "k": k, "off": look["black"] * sl, "gamma": look["gamma"], "wts": wts, "snr": snr2, "bg": N.get("bg"), "gain": N.get("gain")}}
 
 
-def build(job: dict, out_dir: str, maxside: int = SIZES[0], log=print) -> dict:
+def to_grid(a: np.ndarray, shape: tuple[int, int], Bl: int, Bd: int, order: int = 3) -> np.ndarray:
+    """An array of the base grid (blocks of Bl) on the detail grid (blocks of Bd): both start at the same corner."""
+    H, W = shape
+    yy = (np.arange(H) + 0.5) * Bd / Bl - 0.5
+    xx = (np.arange(W) + 0.5) * Bd / Bl - 0.5
+    Y, X = np.meshgrid(np.clip(yy, 0, a.shape[0] - 1), np.clip(xx, 0, a.shape[1] - 1), indexing="ij")
+    return ndi.map_coordinates(a, [Y, X], order=order, mode="nearest").astype(np.float32)
+
+
+def fill_nearest(a: np.ndarray) -> np.ndarray:
+    bad = ~np.isfinite(a)
+    if not bad.any():
+        return a
+    if bad.all():
+        return np.zeros_like(a)
+    return a[tuple(ndi.distance_transform_edt(bad, return_distances=False, return_indices=True))]
+
+
+def refine(R: dict, used: list[dict], Pd: dict, Bl: int, psf: float = 2.0) -> np.ndarray:
+    """The picture on the detail grid: the base picture (look, colour, noise handling: all decided at the base
+    scale, where the look is calibrated) × the small-scale detail Webb really recorded. The detail is the ratio of
+    the stretched fine luminance to its own blur at the base resolution, kept only where it stands clear of the
+    noise, and taken mostly from the short-wavelength filters, which are the sharp ones (the telescope's blur
+    grows with wavelength). Nothing is invented: where the data has no fine detail the base is simply enlarged."""
+    tone = R["tone"]
+    Bd = Pd["B"]
+    ratio = Bl / Bd
+    shape = Pd["layers"][0].shape
+    ids = [u["obs_id"] for u in used]
+    um = np.array([u["um"] for u in used])
+    wts = np.array(tone["wts"], float) * (um.min() / um) ** psf
+    acc = np.zeros(shape, np.float32)
+    wsum = np.zeros(shape, np.float32)
+    layers, fused = Pd["layers"], Pd["used"]
+    while layers:  # each fine layer is released as soon as it is added
+        L, u = layers.pop(), fused[len(layers)]
+        if u["obs_id"] not in ids:
+            continue
+        i = ids.index(u["obs_id"])
+        L -= to_grid(fill_nearest(tone["bg"][i]), shape, Bl, Bd, order=1)
+        ok = np.isfinite(L)
+        acc += np.where(ok, L, 0) * np.float32(wts[i] * tone["gain"][i])
+        wsum += ok * np.float32(wts[i])
+        del L, ok
+    out = np.stack([np.clip(to_grid(c, shape, Bl, Bd), 0, 1) for c in R["out"]])
+    Vd = to_grid(R["V"].astype(np.float32), shape, Bl, Bd, order=1) > 0.5
+    full = wsum > 0.999 * wsum.max()
+    if not full.any() or wsum.max() <= 0:
+        out[:, ~Vd] = 0
+        return out
+    xd = np.where(full, acc / np.maximum(wsum, 1e-12), 0).astype(np.float32)
+    del acc, wsum
+    s = 0.5 * ratio
+    wl = ndi.gaussian_filter(full.astype(np.float32), s)
+    low = ndi.gaussian_filter(xd, s) / np.maximum(wl, 1e-3)
+    d = np.where(full, xd - low, 0)
+    del xd
+    # keep what stands clear of the noise (measured locally: depth varies across a mosaic), with its surroundings
+    m = ndi.gaussian_filter(d, 0.8)
+    c = max(32, min(shape) // 24)
+    sm = upsample(block_reduce(np.abs(m), full, c, 50), shape, c, order=1) * 1.4826
+    z = np.abs(m) / np.maximum(sm, 1e-30)
+    del m
+    keep = ndi.gaussian_filter(ndi.maximum_filter(smoothstep(z, 3.0, 6.0), 5), 1.0)
+    del z
+    d *= keep
+    # a single pixel far below all its neighbours is a bad pixel, not a hole in the sky
+    ring = np.ones((3, 3), bool)
+    ring[1, 1] = False
+    nb = ndi.minimum_filter(d, footprint=ring)
+    d = np.where(d < nb - 4 * sm, nb, d)
+    del nb, keep, sm
+    sig, T, k = tone["sig"], tone["T"], tone["k"]
+    off = to_grid(fill_nearest(tone["off"].astype(np.float32)), shape, Bl, Bd, order=1)
+    toe = lambda v: 0.5 * (v + np.sqrt(v * v + 1.0))  # noqa: E731
+    curve = lambda v: np.arcsinh(np.maximum(v, 0) / k) / np.arcsinh(T / k)  # noqa: E731
+    f_low = curve(toe((low - off) / sig))
+    f_hi = curve(toe((low + d - off) / sig))
+    del low, d, off
+    G = np.where(full & (wl > 0.98), (f_hi + 1e-4) / (f_low + 1e-4), 1.0) ** tone["gamma"]
+    G = np.clip(G, 0.5, 4.0).astype(np.float32)
+    out *= G[None]
+    mx = np.maximum(out.max(axis=0, keepdims=True), 1.0)  # brighter than white: towards white, not a clipped hue
+    out = 1 - (1 - out / mx) / mx
+    out[:, ~Vd] = 0
+    return np.clip(out, 0, 1)
+
+
+def build(job: dict, out_dir: str, maxside: int = SIZES[0], log=print, detail: bool = True) -> dict:
     g = job["g"]
     t0 = time.time()
     P = prepare(job, maxside, log)
@@ -790,30 +924,58 @@ def build(job: dict, out_dir: str, maxside: int = SIZES[0], log=print) -> dict:
     elif nsrc < 20 and fill < 0.01:
         reason = "nearly empty (noise only)"
 
+    shown = np.flipud(V & (depth > 0.5)) if isinstance(depth, np.ndarray) else np.flipud(V)
+    bw, bh = out.shape[2], out.shape[1]
+    x0, y0, x1, y1 = clean_rect(shown)
+    crop_frac = (x1 - x0) * (y1 - y0) / max(1, bw * bh)
+    if not reason and crop_frac < 0.15:
+        reason = "fragmented (little clean area)"
+    del shown
+
+    # ── the fine detail, for pictures that will be shown and whose data is finer than the base grid ──
+    fine = 1.0
+    if detail and not reason and P["B"] / bin_detail(*P["n"]) >= 1.5:
+        try:
+            Pd = prepare(job, maxside, log, detail=True)
+            out = refine(Rr, used, Pd, P["B"])
+            nbytes += Pd["nbytes"]
+            fine = P["B"] / Pd["B"]
+            del Pd
+        except Exception as e:  # noqa: BLE001 - the base picture still stands
+            log(f"  {g}: no fine detail: {type(e).__name__}: {e}")
+    marks["detail"] = round(time.time() - t0, 1)
+    del Rr, P
+
     # ── write ──
     img = Image.fromarray((np.flipud(np.moveaxis(out, 0, -1)) * 255 + 0.5).astype(np.uint8), "RGB")
+    del out
+    top = BIG if max(img.size) > BIG_MIN else SIZES[0]
+    if max(img.size) > top:
+        sc = top / max(img.size)
+        img = img.resize((max(1, round(img.width * sc)), max(1, round(img.height * sc))), Image.LANCZOS)
+    tiers = ((BIG,) if top == BIG else ()) + SIZES
     os.makedirs(os.path.join(out_dir, g), exist_ok=True)
+    for old in (f"{BIG}.webp", f"c{BIG}.webp"):  # from a build with other settings
+        if top != BIG and os.path.exists(os.path.join(out_dir, g, old)):
+            os.remove(os.path.join(out_dir, g, old))
     files = {}
-    for size in SIZES:
+    for size in tiers:
         w = min(size, img.width) if img.width >= img.height else max(1, round(img.width * min(size, img.height) / img.height))
         h = max(1, round(img.height * w / img.width))
         im = img if (w, h) == img.size else img.resize((w, h), Image.LANCZOS)
         p = os.path.join(out_dir, g, f"{size}.webp")
-        im.save(p + ".tmp", "WEBP", quality=82 if size > 256 else 75, method=6)
+        im.save(p + ".tmp", "WEBP", quality=82 if size > 256 else 75, method=4 if size == BIG else 6)
         os.replace(p + ".tmp", p)
         files[size] = os.path.getsize(p)
     # gallery / home versions: the largest clean rectangle (no ragged edges, no holes)
-    shown = np.flipud(V & (depth > 0.5)) if isinstance(depth, np.ndarray) else np.flipud(V)
-    x0, y0, x1, y1 = clean_rect(shown)
-    crop_frac = (x1 - x0) * (y1 - y0) / max(1, img.width * img.height)
-    if not reason and crop_frac < 0.15:
-        reason = "fragmented (little clean area)"
-    cimg = img.crop((x0, y0, x1, y1)) if x1 > x0 and y1 > y0 else img
-    for size in SIZES:
+    crop = [round(x0 / bw, 4), round(y0 / bh, 4), round(x1 / bw, 4), round(y1 / bh, 4)]
+    cbox = (round(crop[0] * img.width), round(crop[1] * img.height), round(crop[2] * img.width), round(crop[3] * img.height))
+    cimg = img.crop(cbox) if cbox[2] > cbox[0] and cbox[3] > cbox[1] else img
+    for size in tiers:
         sc = min(1.0, size / max(cimg.width, cimg.height))
         im = cimg if sc == 1 else cimg.resize((max(1, round(cimg.width * sc)), max(1, round(cimg.height * sc))), Image.LANCZOS)
         p = os.path.join(out_dir, g, f"c{size}.webp")
-        im.save(p + ".tmp", "WEBP", quality=82 if size > 256 else 75, method=6)
+        im.save(p + ".tmp", "WEBP", quality=82 if size > 256 else 75, method=4 if size == BIG else 6)
         os.replace(p + ".tmp", p)
         files[f"c{size}"] = os.path.getsize(p)
     return {
@@ -823,9 +985,9 @@ def build(job: dict, out_dir: str, maxside: int = SIZES[0], log=print) -> dict:
         "v": VERSION,
         "w": img.width,
         "h": img.height,
-        "crop": [round(x0 / img.width, 4), round(y0 / img.height, 4), round(x1 / img.width, 4), round(y1 / img.height, 4)],
+        "crop": crop,
         "filters": [f["filter"] for f in used],
-        "score": {"sources": nsrc, "fill": round(fill, 5), "valid": round(frac_valid, 3), "stretch": round(k, 2), "balance": balance, "mono": round(mono, 3), "crop": round(crop_frac, 3)},
+        "score": {"sources": nsrc, "fill": round(fill, 5), "valid": round(frac_valid, 3), "stretch": round(k, 2), "balance": balance, "mono": round(mono, 3), "crop": round(crop_frac, 3), "fine": round(fine, 2)},
         "files": files,
         "mb": round(nbytes / 1e6),
         "s": round(time.time() - t0, 1),
@@ -833,14 +995,14 @@ def build(job: dict, out_dir: str, maxside: int = SIZES[0], log=print) -> dict:
     }
 
 
-def run_one(args: tuple[dict, str, bool]) -> dict:
-    job, out_dir, fetch_only = args
+def run_one(args: tuple[dict, str, bool, bool]) -> dict:
+    job, out_dir, fetch_only, detail = args
     try:
         if fetch_only:
             t0 = time.time()
             P = prepare(job)
             return {"g": job["g"], "status": "fetched", "filters": [f["filter"] for f in P["used"]], "mb": round(P["nbytes"] / 1e6), "s": round(time.time() - t0, 1)}
-        return build(job, out_dir)
+        return build(job, out_dir, detail=detail)
     except Exception as e:  # noqa: BLE001
         return {"g": job["g"], "status": "error", "reason": f"{type(e).__name__}: {e}"[:300], "trace": traceback.format_exc()[-800:]}
 
@@ -853,6 +1015,9 @@ def main() -> None:
     ap.add_argument("--only", default="")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--redo", action="store_true", help="rebuild jobs already in results.jsonl")
+    ap.add_argument("--match", default="", help="only jobs whose id contains one of these (comma separated)")
+    ap.add_argument("--first", default="", help="file with one job id per line: those are built first")
+    ap.add_argument("--no-detail", action="store_true", help="skip the fine-detail pass (no second download)")
     ap.add_argument("--fetch-only", action="store_true", help="only download and align into WOW_LAYER_CACHE")
     a = ap.parse_args()
     jobs = json.load(open(a.jobs))["jobs"]
@@ -868,12 +1033,17 @@ def main() -> None:
             if r["status"] != "error" and (a.fetch_only or r.get("v") == VERSION):
                 done.add(r["g"])
     todo = [j for j in jobs if j["g"] not in done]
+    if a.match:
+        todo = [j for j in todo if any(m in j["g"] for m in a.match.split(","))]
+    if a.first:
+        first = {line.strip(): k for k, line in enumerate(open(a.first)) if line.strip()}
+        todo.sort(key=lambda j: first.get(j["g"], len(first)))
     if a.limit:
         todo = todo[: a.limit]
     print(f"{len(todo)} to build ({len(done)} already done), {sum(j['bytes'] for j in todo) / 1e9:.0f} GB, {a.workers} workers", flush=True)
     t0, k, gb = time.time(), 0, 0.0
     with ProcessPoolExecutor(max_workers=a.workers) as ex, open(res_path, "a") as res:
-        futs = {ex.submit(run_one, (j, a.out, a.fetch_only)): j for j in todo}
+        futs = {ex.submit(run_one, (j, a.out, a.fetch_only, not a.no_detail)): j for j in todo}
         for fut in as_completed(futs):
             r = fut.result()
             k += 1

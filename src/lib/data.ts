@@ -438,6 +438,8 @@ export type SkyTile = {
   n: number;
   /** built on deepframe from the science data (src/lib/built.ts): Blob folder of <256|1024|2048>.webp */
   u?: string;
+  /** … which also has a 4096.webp (Webb's pixels are that fine there) */
+  x?: 1;
 };
 
 /** Placed observations whose reference image is centred in one bin of the fixed tile grid (sky-math tileBin). */
@@ -446,7 +448,7 @@ export async function getTiles(decBin: number, raBin: number): Promise<SkyTile[]
   cacheLife("hours");
   cacheTag("mast", "built");
   const lo = decBin - 90;
-  const rows = await sql<{ g: string; t: string | null; corners: number[]; ra: number; dec: number; area: number; n: number; u: string | null }>(
+  const rows = await sql<{ g: string; t: string | null; corners: number[]; ra: number; dec: number; area: number; n: number; u: string | null; big: boolean | null }>(
     `with t as (
        select ${OBS_GROUP_SQL("p.obs_id")} as g, p.target_name, w.corners, w.ra, w.dec, w.area,
               row_number() over (partition by ${OBS_GROUP_SQL("p.obs_id")} order by ${TILE_REF_ORDER}) as rk,
@@ -455,7 +457,7 @@ export async function getTiles(decBin: number, raBin: number): Promise<SkyTile[]
        where p.product_type = 'image' and p.jpeg_url is not null and w.dec >= $1 - 1 and w.dec < $1 + 2
      )
      -- built pictures replace the live render; empty frames (only noise) and engineering pointings are left out
-     select t.g, t.target_name as t, t.corners, t.ra, t.dec, t.area, t.n, b.url as u
+     select t.g, t.target_name as t, t.corners, t.ra, t.dec, t.area, t.n, b.url as u, greatest(b.width, b.height) > 2048 as big
      from t left join built_images b on b.g = t.g
      where t.rk = 1 and t.dec >= $1 and t.dec < $1 + 1 and coalesce(b.status, 'ok') = 'ok'`,
     [lo],
@@ -463,7 +465,7 @@ export async function getTiles(decBin: number, raBin: number): Promise<SkyTile[]
   const r6 = (v: number) => Math.round(v * 1e6) / 1e6;
   return rows
     .filter((r) => tileBin(r.ra, r.dec)[1] === raBin)
-    .map((r) => ({ g: r.g, t: r.t, c: r.corners.map(r6), a: r.area, n: r.n, ...(r.u ? { u: r.u } : {}) }));
+    .map((r) => ({ g: r.g, t: r.t, c: r.corners.map(r6), a: r.area, n: r.n, ...(r.u ? { u: r.u } : {}), ...(r.u && r.big ? { x: 1 as const } : {}) }));
 }
 
 export type CellDetail = {

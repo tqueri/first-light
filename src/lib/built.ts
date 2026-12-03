@@ -17,7 +17,7 @@ type Row = {
   g: string; url: string; width: number; height: number; crop: number[]; filters: string[]; caption: string | null; built_at: Date;
   target_name: string | null; target_class: string | null; instrument: string | null; proposal_id: number | null;
   title: string | null; proposal_pi: string | null; note: string | null; t_min: number | null; release_mjd: number | null;
-  ra: number; dec: number; area: number;
+  ra: number; dec: number; area: number; fine: number | null;
 };
 
 /** One row per built picture with its reference product (the array the picture covers). */
@@ -30,7 +30,7 @@ const BUILT_SQL = (where: string) => `
     where p.product_type = 'image' and ${OBS_GROUP_SQL("p.obs_id")} in (select g from built_images b where ${where})
     order by ${OBS_GROUP_SQL("p.obs_id")}, ${TILE_REF_ORDER}
   )
-  select b.g, b.url, b.width, b.height, coalesce(b.crop, '{}') as crop, b.filters, b.caption, b.built_at, r.target_name, r.target_class, r.instrument,
+  select b.g, b.url, b.width, b.height, coalesce(b.crop, '{}') as crop, (b.score->>'fine')::float as fine, b.filters, b.caption, b.built_at, r.target_name, r.target_class, r.instrument,
          r.proposal_id, r.title, r.proposal_pi, n.caption as note, r.t_min, r.release_mjd, r.ra, r.dec, r.area
   from built_images b join ref r on r.g = b.g
   left join program_notes n on n.proposal_id = r.proposal_id
@@ -43,6 +43,7 @@ function toImage(r: Row): BuiltImage {
     width: r.width,
     height: r.height,
     crop: r.crop,
+    fine: r.fine ?? 1,
     filters: r.filters,
     caption: r.caption,
     builtAt: r.built_at.toISOString(),

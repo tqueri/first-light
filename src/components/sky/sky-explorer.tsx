@@ -461,6 +461,7 @@ function buildPicture(p: SkyPicture): PictureSlot {
 const TILE_FOV = 1.2;
 const TILE_MAX_SHOWN = 24;
 const TILE_MAX_LOADED = 40;
+const TILE_MAX_BIG = 3;
 /** full colour renders in flight (each pulls several large frames from MAST) */
 const TILE_MAX_LOADING = 5;
 /** quick previews in flight (MAST 128 px thumbnail, a fraction of a second each) */
@@ -471,7 +472,7 @@ type TileSlot = {
   centre: THREE.Vector3;
   size: number; // degrees (√area)
   mesh: THREE.Mesh;
-  tex: 0 | 192 | 768 | 1280;
+  tex: 0 | 192 | 768 | 1280 | 2560;
   covered: boolean; // under an ESA picture: that one shows instead
   seen: number;
 };
@@ -635,12 +636,12 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
           .finally(() => binsInFlight--);
       };
       const previewsLoading = new Set<TileSlot>();
-      const loadTile = (s: TileSlot, w: 192 | 768 | 1280) => {
+      const loadTile = (s: TileSlot, w: 192 | 768 | 1280 | 2560) => {
         const busy = w === 192 ? previewsLoading : tilesLoading;
         busy.add(s);
         loader.load(
           // built on deepframe from the science data (Blob), else rendered live from MAST previews
-          s.t.u ? builtFile(s.t.u, w === 192 ? 256 : w === 768 ? 1024 : 2048) : tileUrl(s.t.g, w),
+          s.t.u ? builtFile(s.t.u, w === 192 ? 256 : w === 768 ? 1024 : w === 1280 ? 2048 : 4096) : tileUrl(s.t.g, w === 2560 ? 1280 : w),
           (tex) => {
             busy.delete(s);
             if (disposed) return void tex.dispose();
@@ -910,6 +911,8 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
               if (tilesLoading.size < TILE_MAX_LOADING && !tilesLoading.has(s)) {
                 if (s.tex <= 192 && px > 80) loadTile(s, 768);
                 else if (s.tex === 768 && px > 1000) loadTile(s, 1280);
+                // Webb's own pixels, where the picture was built that fine and fills the screen
+                else if (s.tex === 1280 && s.t.x && px * renderer.getPixelRatio() > 2200) loadTile(s, 2560);
               }
               if (s.tex && (!bestTile || px > bestTile.px)) bestTile = { s, px };
             }
@@ -917,6 +920,13 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
             (s.mesh.material as THREE.ShaderMaterial).uniforms.uFade.value = Math.min(1, Math.max(0, (px - 40) / 60));
           });
           const loadedTiles = [...tiles.values()].filter((s) => s.tex !== 0);
+          // the largest textures are heavy (≈85 MB each on the GPU): only the few in front of you stay
+          const bigTiles = loadedTiles.filter((s) => s.tex === 2560 && now - s.seen > 2000);
+          const bigKept = loadedTiles.filter((s) => s.tex === 2560).length - bigTiles.length;
+          bigTiles
+            .sort((a, b) => b.seen - a.seen)
+            .slice(Math.max(0, TILE_MAX_BIG - bigKept))
+            .forEach(unloadTile);
           if (loadedTiles.length > TILE_MAX_LOADED)
             loadedTiles
               .filter((s) => now - s.seen > 2000)

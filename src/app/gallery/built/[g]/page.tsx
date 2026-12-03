@@ -6,7 +6,7 @@ import { Suspense } from "react";
 import { ArrowLeft, ArrowRight, ArrowUpRight, Crosshair } from "lucide-react";
 import { GalleryKeys } from "@/components/gallery/gallery-keys";
 import { Reveal } from "@/components/reveal";
-import { BUILT_CREDIT, builtColours, builtShown, builtShownSize, builtSkyHref, getBuiltFeatured, getBuiltImage, getOfficialPicturesNear, type BuiltImage } from "@/lib/built";
+import { BUILT_CREDIT, builtColours, builtLargest, builtShown, builtShownSize, builtSkyHref, builtSrcSet, getBuiltFeatured, getBuiltImage, getOfficialPicturesNear, type BuiltImage } from "@/lib/built";
 import { fmtMjd, prettyTarget } from "@/lib/format";
 import { decToDms, raToHms } from "@/lib/sky-math";
 
@@ -71,9 +71,11 @@ async function Detail({ params }: { params: Promise<{ g: string }> }) {
     <article className="pt-16">
       {/* ── the picture ── */}
       <section className="relative border-b border-line bg-black">
-        <a href={builtShown(b, 2048)} target="_blank" rel="noreferrer" title="Open the full-size picture">
+        <a href={builtLargest(b)} target="_blank" rel="noreferrer" title="Open the full-size picture">
           <img
             src={builtShown(b, 2048)}
+            srcSet={builtSrcSet(b)}
+            sizes={`min(100vw, calc(min(80svh, 1000px) * ${(builtShownSize(b).width / Math.max(1, builtShownSize(b).height)).toFixed(3)}))`}
             alt={`Colour picture of ${name} built on deepframe from Webb ${b.instrument} data (${b.filters.join(", ")})`}
             {...builtShownSize(b)}
             className="mx-auto max-h-[min(80svh,1000px)] w-auto max-w-full object-contain"
@@ -213,6 +215,9 @@ async function Detail({ params }: { params: Promise<{ g: string }> }) {
               ["Balance the colours", "The filters are scaled so that ordinary stars come out white; gas and dust then show their real differences in colour."],
               ["Bring out the faint parts", "One brightness curve lifts faint detail without washing out the bright cores, keeping each star's colour."],
               ["Smooth the noise", "Where the light is faint, grain is smoothed (colour noise more strongly); bright detail is left sharp."],
+              ...(b.fine > 1
+                ? [["Keep Webb's sharpness", "The colours are worked out on a coarser grid, then the fine detail (pinpoint stars, their spikes, thin filaments) is put back from Webb's own pixels, mostly from the short-wavelength filters where the telescope is sharpest, and only where it stands clear of the noise. No AI upscaling: every detail is in the data."]]
+                : []),
             ].map(([t, d], i) => (
               <li key={t} className="flex gap-6 border-t border-line pt-6 first:border-t-0 first:pt-0">
                 <span className="font-mono text-xs text-gold">0{i + 1}</span>

@@ -18,7 +18,7 @@ import type { WowHidden } from "./jobs.mts";
 process.loadEnvFile?.(".env.local");
 const ROOT = path.resolve(".cache/wow");
 const OUT = path.join(ROOT, "out");
-const SIZES = [256, 1024, 2048, "c256", "c1024", "c2048"] as const;
+const SIZES = [256, 1024, 2048, 4096, "c256", "c1024", "c2048", "c4096"] as const;
 const watch = process.argv.includes("--watch");
 
 type Result = {

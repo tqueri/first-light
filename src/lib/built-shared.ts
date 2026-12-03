@@ -10,6 +10,8 @@ export type BuiltImage = {
   height: number;
   /** clean rectangle [x0, y0, x1, y1] (fractions) shown in the gallery, empty for older pictures */
   crop: number[];
+  /** how many times finer than the grid the colours were worked out on the detail was taken (1: same grid) */
+  fine: number;
   filters: string[];
   caption: string | null;
   builtAt: string;
@@ -25,12 +27,27 @@ export type BuiltImage = {
   size: number;
 };
 
-export const BUILT_SIZES = [256, 1024, 2048] as const;
+export const BUILT_SIZES = [256, 1024, 2048, 4096] as const;
 export type BuiltSize = (typeof BUILT_SIZES)[number];
 export const builtFile = (url: string, size: BuiltSize) => `${url}/${size}.webp`;
+/** The 4096 px files exist only where Webb's own pixels are that fine (scripts/wow/wow.py BIG): `width`/`height`
+ * are those of the largest file. */
+export const builtHasBig = (b: Pick<BuiltImage, "width" | "height">) => Math.max(b.width, b.height) > 2048;
 /** The gallery version: cropped to the largest clean rectangle when there is one. */
 export const builtShown = (b: Pick<BuiltImage, "url" | "crop">, size: BuiltSize) =>
   b.crop.length === 4 ? `${b.url}/c${size}.webp` : builtFile(b.url, size);
+/** The largest gallery version there is. */
+export const builtLargest = (b: Pick<BuiltImage, "url" | "crop" | "width" | "height">) => builtShown(b, builtHasBig(b) ? 4096 : 2048);
+/** `srcset` of the gallery version, so a dense screen gets every pixel Webb recorded and a phone a small file. */
+export function builtSrcSet(b: Pick<BuiltImage, "url" | "crop" | "width" | "height">): string {
+  const { width, height } = builtShownSize(b);
+  const seen = new Set<number>();
+  return BUILT_SIZES.filter((s) => s >= 1024 && (s < 4096 || builtHasBig(b)))
+    .map((s) => ({ s, w: Math.round(width * Math.min(1, s / Math.max(width, height))) }))
+    .filter(({ w }) => !seen.has(w) && seen.add(w))
+    .map(({ s, w }) => `${builtShown(b, s)} ${w}w`)
+    .join(", ");
+}
 /** Pixel size of the gallery version. */
 export const builtShownSize = (b: Pick<BuiltImage, "width" | "height" | "crop">) =>
   b.crop.length === 4
