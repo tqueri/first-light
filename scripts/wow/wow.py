@@ -161,7 +161,7 @@ def frame_class(N: dict) -> str:
     sig = noise_sigma(np.where(V, Lw, np.nan)) or 1.0
     big = nsmooth_wide(Lw, V, max(8.0, min(Lw.shape) / 30))[V] / sig
     return "nebula" if big.size and float(np.percentile(big, 90)) > 25 else "sparse"
-VERSION = 5
+VERSION = 6
 
 # ───────────────────────── download ─────────────────────────
 
@@ -231,20 +231,35 @@ def read_sci_header(url: str) -> tuple[fits.Header, int]:
     raise IOError("no SCI extension")
 
 
+STREAM_MAX_S = 1200  # one file may not take longer than this (the picture then goes on without it)
+
+
 def stream(url: str, start: int, length: int):
-    """Yield the bytes [start, start+length) in chunks, resuming after a dropped connection."""
-    pos, tries = 0, 0
+    """Yield the bytes [start, start+length) in chunks, resuming after a dropped connection. A connection that
+    slows to a trickle (under 200 kB/s for a minute) is dropped and resumed; a file that still takes longer than
+    STREAM_MAX_S fails (a stalled transfer once held a worker for hours)."""
+    pos, tries, t_start = 0, 0, time.time()
     while pos < length:
         try:
             with session().get(url, headers={"Range": f"bytes={start + pos}-{start + length - 1}"}, stream=True, timeout=(15, 120)) as r:
                 if r.status_code != 206:
                     raise IOError(f"HTTP {r.status_code}")
+                t_conn, pos_conn = time.time(), pos
                 for chunk in r.iter_content(1 << 20):
                     chunk = chunk[: length - pos]
                     pos += len(chunk)
                     yield chunk
                     if pos >= length:
                         return
+                    now = time.time()
+                    if now - t_start > STREAM_MAX_S:
+                        raise TimeoutError(f"transfer over {STREAM_MAX_S} s")
+                    if now - t_conn > 60:
+                        if (pos - pos_conn) / (now - t_conn) < 200e3:
+                            raise IOError("transfer too slow, reconnecting")
+                        t_conn, pos_conn = now, pos
+        except TimeoutError:
+            raise
         except (requests.RequestException, IOError):
             tries += 1
             if tries > 6:
@@ -294,6 +309,23 @@ def nsmooth(x: np.ndarray, valid: np.ndarray, s: float) -> np.ndarray:
     """Gaussian smoothing that ignores invalid pixels (normalised convolution)."""
     w = valid.astype(np.float32)
     return ndi.gaussian_filter(np.where(valid, x, 0).astype(np.float32), s) / np.maximum(ndi.gaussian_filter(w, s), 1e-6)
+
+
+def inpaint(x: np.ndarray, valid: np.ndarray) -> np.ndarray:
+    """Fill the invalid pixels smoothly from around them, however wide the hole (normalised convolution at
+    doubling scales: plain smoothing fades to black in the middle of a wide hole)."""
+    out = np.where(valid, x, 0).astype(np.float32)
+    done = valid.copy()
+    src = out.copy()
+    w = valid.astype(np.float32)
+    s = 2.0
+    while not done.all() and s < 2 * max(x.shape):
+        num, den = ndi.gaussian_filter(src, s), ndi.gaussian_filter(w, s)
+        ok = ~done & (den > 1e-3)
+        out[ok] = num[ok] / den[ok]
+        done |= ok
+        s *= 2
+    return out
 
 
 def nsmooth_wide(x: np.ndarray, valid: np.ndarray, s: float) -> np.ndarray:
@@ -399,6 +431,49 @@ def sky_background(x: np.ndarray, valid: np.ndarray, fine: bool = False) -> np.n
         bg = bg + off
         rr = rr - off
     return bg
+
+
+def stripes(x: np.ndarray, V: np.ndarray, sig: float, scale_px: float) -> np.ndarray:
+    """Readout stripes (NIRCam's 1/f noise: rows slightly brighter or darker than their neighbours, over the
+    length of a readout channel, ~16″), as a map to subtract. Measured on a high-passed copy, on pixels that look
+    like sky (bright stars and sharp structure left out, the rest clipped at ±2σ), as a running mean along each
+    row; only the row-to-row part is kept, so large-scale light (a nebula, a gradient) is never touched."""
+    H, W = x.shape
+    s = max(6.0, min(H, W) / 50)
+    r = np.where(V, x - nsmooth_wide(x, V, s), 0).astype(np.float32)
+    ok = V & (np.abs(r) < 2.5 * sig)
+    rw = np.where(ok, np.clip(r, -2 * sig, 2 * sig), 0).astype(np.float32)
+    L = max(31, int(16.0 / scale_px)) | 1
+    num = ndi.uniform_filter1d(rw, L, axis=1, mode="constant")
+    den = ndi.uniform_filter1d(ok.astype(np.float32), L, axis=1, mode="constant")
+    rowm = np.where(den > 0.3, num / np.maximum(den, 1e-3), 0).astype(np.float32)
+    model = rowm - ndi.gaussian_filter1d(rowm, s, axis=0, mode="nearest")
+    return np.where(V, model, 0).astype(np.float32)
+
+
+def stripes_checked(x: np.ndarray, V: np.ndarray, sig: float, scale_px: float) -> np.ndarray:
+    """stripes(), applied only as far as it is reliable: the stripes are measured independently on the even and on
+    the odd columns; real readout stripes agree (correlation 0.5-0.9 on NIRCam frames), a model of noise or of
+    nebula structure does not (~0.2). Below 0.3 nothing is removed, from 0.7 all of it."""
+    Ve, Vo = V.copy(), V.copy()
+    Ve[:, 1::2] = False
+    Vo[:, 0::2] = False
+    a_full, b_full = stripes(x, Ve, sig, scale_px), stripes(x, Vo, sig, scale_px)
+    a, b = a_full[:, 0::2], b_full[:, 1::2]
+    k = min(a.shape[1], b.shape[1])
+    a, b = a[:, :k], b[:, :k]
+    m = (a != 0) & (b != 0)
+    if m.sum() < 1000:
+        return np.zeros_like(x, dtype=np.float32)
+    c = float(np.corrcoef(a[m], b[m])[0, 1])
+    w = float(np.clip((c - 0.3) / 0.4, 0, 1)) if math.isfinite(c) else 0.0
+    if w <= 0:
+        return np.zeros_like(x, dtype=np.float32)
+    # stripes run along rows: each half's row profile applies to the whole row
+    model = np.zeros_like(x, dtype=np.float32)
+    model[:, 0::2], model[:, 1::2] = a_full[:, 0::2], b_full[:, 1::2]
+    model = ndi.uniform_filter1d(model, 3, axis=1)
+    return np.where(V, model * np.float32(w), 0).astype(np.float32)
 
 
 def local_noise(x: np.ndarray, valid: np.ndarray, sig: float, lag: int = 3) -> np.ndarray:
@@ -616,7 +691,27 @@ def prepare(job: dict, maxside: int = SIZES[0], log=print, detail: bool = False)
         allU = used + [u for _, u in keep]
         np.savez(cfile + ".tmp.npz", layers=np.stack(allL), used=np.array(allU, dtype=object))
         os.replace(cfile + ".tmp.npz", cfile)
-    return {"layers": layers, "used": used, "nbytes": nbytes, "scale_px": scale_ref * B * 3600, "B": B, "n": (n1, n2)}
+    return {"layers": layers, "used": used, "nbytes": nbytes, "scale_px": scale_ref * B * 3600, "B": B, "n": (n1, n2),
+            "spin": spike_spin(ref_hdr, wcs_ref, n1, n2, scale_ref)}
+
+
+def spike_spin(hdr: fits.Header, wcs: WCS, n1: int, n2: int, scale: float) -> float:
+    """Counter-clockwise rotation (degrees, within ±90) of the displayed picture that makes Webb's diffraction
+    spikes upright: the six big spikes are set by the telescope's V3 axis (PA_V3 in the header, east of north),
+    two of them along it. Webb's own picture makers keep the spikes vertical and horizontal in almost every
+    release. 0 when the header has no PA_V3."""
+    pa = hdr.get("PA_V3")
+    if pa is None:
+        return 0.0
+    cx, cy = n1 / 2, n2 / 2
+    r0, d0 = wcs.wcs_pix2world([[cx, cy]], 0)[0]
+    step = 20 * scale
+    r1 = r0 + step * math.sin(math.radians(pa)) / max(1e-6, math.cos(math.radians(d0)))
+    d1 = d0 + step * math.cos(math.radians(pa))
+    x1, y1 = wcs.wcs_world2pix([[r1, d1]], 0)[0]
+    # display: x to the right, FITS +y up (pictures are flipped so row 0 is the top)
+    phi = math.degrees(math.atan2(x1 - cx, y1 - cy))  # V3 from "up", clockwise
+    return round(((phi + 90) % 180) - 90, 2)
 
 
 def render(layers: list[np.ndarray], used: list[dict], scale_px: float, look: dict | None = None) -> dict:
@@ -643,10 +738,12 @@ def normalise(layers: list[np.ndarray], used: list[dict], scale_px: float, fine:
         V = (ndi.distance_transform_edt(fin) > max(2.0, 1.0 / (scale_px))) & fin
         x = np.where(V, L, np.nan)
         bg = sky_background(x, V, fine)
-        bgs.append(bg)
         x = x - bg
         sg = noise_sigma(x)
         sg = sg if math.isfinite(sg) and sg > 0 else 1.0
+        st = stripes_checked(x, V, sg, scale_px)
+        x, bg = x - st, bg + st
+        bgs.append(bg)
         # far below the sky noise is not light: saturated star centres can come out strongly negative
         neg = ndi.binary_dilation(np.nan_to_num(x, nan=0) < -6 * sg, iterations=1) & V
         if neg.any():
@@ -687,16 +784,31 @@ def normalise(layers: list[np.ndarray], used: list[dict], scale_px: float, fine:
         r = min(40, max(3, round(6.0 / (scale_px))))  # gaps up to ~12″ wide
         for i in range(n):
             V = valid[i]
-            holes = closing(V, r) & ~V & anyv
+            # narrow gaps, and any gap enclosed by data (where the gaps between detectors cross, the dithers
+            # often leave a patch wider than the gaps themselves)
+            holes = closing(V, r) & ~V
+            holes = (holes | small_holes(V | holes, int(0.03 * V.size))) & anyv  # once the gap lines are closed
             if not holes.any():
                 continue
-            others = [j for j in range(n) if j != i]
-            cnt = sum(valid[j].astype(np.float32) for j in others)
-            A = sum(np.where(valid[j], norm[j], 0) for j in others) / np.maximum(cnt, 1)
-            both = V & (cnt > 0)
-            ratio = nsmooth_wide(np.where(both, norm[i], 0), both, r) / np.maximum(np.abs(nsmooth_wide(np.where(both, A, 0), both, r)), 1e-3)
-            ratio = np.clip(ratio, 0, 2.5)
-            norm[i] = np.where(holes & (cnt > 0), A * ratio, norm[i])
+            # each other filter predicts this one (scaled by their local ratio around the gap), the nearest in
+            # wavelength counting most; only the filters that have data at a given pixel are used there (inside
+            # the gaps between NIRCam's short-wavelength detectors, the other short filters are missing too)
+            est = np.zeros(V.shape, np.float32)
+            wsum = np.zeros(V.shape, np.float32)
+            near = sorted((j for j in range(n) if j != i), key=lambda j: abs(math.log(used[i]["um"] / used[j]["um"])))
+            for j in near[:3]:
+                use = holes & valid[j]
+                both = V & valid[j]
+                if not use.any() or both.sum() < 100:
+                    continue
+                num = nsmooth_wide(np.where(both, norm[i], 0), both, r)
+                den = nsmooth_wide(np.where(both, norm[j], 0), both, r)
+                ratio = np.clip(np.nan_to_num(num / np.maximum(np.abs(den), 1e-3), nan=1.0), 0, 2.5)
+                wj = 1.0 / (1.0 + 5 * abs(math.log(used[i]["um"] / used[j]["um"])))
+                est[use] += wj * norm[j][use] * ratio[use]
+                wsum[use] += wj
+            fill = holes & (wsum > 0)
+            norm[i] = np.where(fill, est / np.maximum(wsum, 1e-9), norm[i])
             valid[i] = np.isfinite(norm[i])
     V = np.logical_and.reduce(valid)
     frac_valid = float(V.mean())
@@ -704,6 +816,47 @@ def normalise(layers: list[np.ndarray], used: list[dict], scale_px: float, fine:
         raise IOError("filters do not overlap")
 
     return {"norm": norm, "nsig": nsig, "V": V, "n": n, "used": used, "frac_valid": frac_valid, "balance": balance, "bg": bgs, "gain": gain}
+
+
+def neutral_sky(out: np.ndarray, V: np.ndarray, cells: int = 24) -> np.ndarray:
+    """Make the empty sky neutral and even, as the people who make Webb's pictures do: the darkest pixels of each
+    patch (~1/24 of the frame) give its sky level and colour; where that level is close to the frame's sky (a patch
+    of mostly empty sky, not a nebula), its colour cast is removed and its level matched to the rest. This hides the
+    tinted, slightly brighter or darker rectangles a detector can leave. Only pixels near the local sky level are
+    changed: anything clearly brighter (a galaxy, a wisp of nebula) keeps its colour."""
+    H, W = V.shape
+    c = max(16, min(H, W) // cells)
+    gh, gw = -(-H // c), -(-W // c)
+
+    def cellify(a: np.ndarray) -> np.ndarray:
+        pad = np.full((gh * c, gw * c), np.nan, np.float32)
+        pad[:H, :W] = np.where(V, a, np.nan)
+        return pad.reshape(gh, c, gw, c).transpose(0, 2, 1, 3).reshape(gh, gw, c * c)
+
+    Y = out.mean(axis=0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        Yc = cellify(Y)
+        cnt = np.isfinite(Yc).sum(axis=2)
+        dark = Yc <= np.nanmedian(Yc, axis=2)[..., None]
+        lvl = np.nanmedian(np.where(dark, Yc, np.nan), axis=2)
+        meds = np.stack([np.nanmedian(np.where(dark, cellify(out[ch]), np.nan), axis=2) for ch in range(3)])
+    ok = (cnt >= 0.3 * c * c) & np.isfinite(lvl)
+    if ok.sum() < 4:
+        return out
+    Yg = float(np.median(lvl[ok]))
+    wc = np.where(ok, 1 - smoothstep(lvl - Yg, 0.03, 0.08), 0)
+    tint = meds - meds.mean(axis=0, keepdims=True)
+    # a patch's cast relative to the frame's own sky colour is a detector's doing; the frame-wide colour may be a
+    # faint haze of real light (dust glowing over the whole field): only half of it is neutralised
+    glob = np.array([np.median(t[ok]) for t in tint])[:, None, None]
+    tint = ((tint - glob) + 0.5 * glob) * wc[None]
+    shift = (lvl - Yg) * wc
+    up = lambda a: upsample(np.where(ok, a, np.nan).astype(np.float32), (H, W), c, order=1)  # noqa: E731
+    L, D = up(lvl), up(shift)
+    wp = 1 - smoothstep(Y - L, 0.03, 0.12)
+    corr = np.stack([up(t) for t in tint]) + D[None]
+    return np.clip(out - corr * wp[None], 0, None)
 
 
 def colourise(N: dict, look: dict | None = None) -> dict:
@@ -784,6 +937,7 @@ def colourise(N: dict, look: dict | None = None) -> dict:
     wcore = smoothstep(Y, 0.8, 1.0)[None]
     C = C * (1 - wcore) + wcore
     out = C * Y[None]
+    out = neutral_sky(out, V)
     # vibrance: more colour where there is little
     m = out.mean(axis=0, keepdims=True)
     satur = (out.max(axis=0, keepdims=True) - out.min(axis=0, keepdims=True)) / np.maximum(out.max(axis=0, keepdims=True), 1e-6)
@@ -791,12 +945,11 @@ def colourise(N: dict, look: dict | None = None) -> dict:
     out = np.clip(look["floor"] + (1 - look["floor"]) * out, 0, 1)
     out = apply_grade(out, V, look.get("grade", 0))
     out[:, ~V] = 0
-    # any hole left (saturated in every filter): smooth fill from around it
+    # any hole left (saturated in every filter, no data in any): smooth fill from around it, never black
     core = small_holes(V, max(3000, int(0.006 * V.size)))
     if core.any():
         for c in range(3):
-            fillv = nsmooth(out[c], V, 3.0)
-            out[c][core] = fillv[core]
+            out[c][core] = inpaint(out[c], V)[core]
         V = V | core
 
     return {"out": out, "V": V, "depth": depth, "t": t, "norm": norm, "n": n, "lum": Y, "frac_valid": frac_valid, "k": k, "balance": balance, "cls": cls,
@@ -930,7 +1083,6 @@ def build(job: dict, out_dir: str, maxside: int = SIZES[0], log=print, detail: b
     crop_frac = (x1 - x0) * (y1 - y0) / max(1, bw * bh)
     if not reason and crop_frac < 0.15:
         reason = "fragmented (little clean area)"
-    del shown
 
     # ── the fine detail, for pictures that will be shown and whose data is finer than the base grid ──
     fine = 1.0
@@ -944,7 +1096,22 @@ def build(job: dict, out_dir: str, maxside: int = SIZES[0], log=print, detail: b
         except Exception as e:  # noqa: BLE001 - the base picture still stands
             log(f"  {g}: no fine detail: {type(e).__name__}: {e}")
     marks["detail"] = round(time.time() - t0, 1)
+    spin = float(P.get("spin") or 0.0)
     del Rr, P
+
+    # gallery version: turned so the spikes are upright, when that costs little of the picture (as Webb's
+    # picture makers weigh rotation against cropping); the sky map keeps the true orientation
+    crop_box = (x0 / bw, y0 / bh, x1 / bw, y1 / bh)
+    if abs(spin) >= 2 and crop_frac > 0:
+        mr = np.asarray(Image.fromarray(shown.astype(np.uint8) * 255).rotate(spin, resample=Image.NEAREST, expand=True)) > 127
+        rx0, ry0, rx1, ry1 = clean_rect(mr)
+        if (rx1 - rx0) * (ry1 - ry0) >= 0.8 * (x1 - x0) * (y1 - y0):
+            crop_box = (rx0 / mr.shape[1], ry0 / mr.shape[0], rx1 / mr.shape[1], ry1 / mr.shape[0])
+        else:
+            spin = 0.0
+    else:
+        spin = 0.0
+    del shown
 
     # ── write ──
     img = Image.fromarray((np.flipud(np.moveaxis(out, 0, -1)) * 255 + 0.5).astype(np.uint8), "RGB")
@@ -968,12 +1135,16 @@ def build(job: dict, out_dir: str, maxside: int = SIZES[0], log=print, detail: b
         os.replace(p + ".tmp", p)
         files[size] = os.path.getsize(p)
     # gallery / home versions: the largest clean rectangle (no ragged edges, no holes)
-    crop = [round(x0 / bw, 4), round(y0 / bh, 4), round(x1 / bw, 4), round(y1 / bh, 4)]
-    cbox = (round(crop[0] * img.width), round(crop[1] * img.height), round(crop[2] * img.width), round(crop[3] * img.height))
-    cimg = img.crop(cbox) if cbox[2] > cbox[0] and cbox[3] > cbox[1] else img
+    crop = [round(v, 4) for v in crop_box]  # fractions of the (turned) frame
+    frame = img.rotate(spin, resample=Image.BICUBIC, expand=True) if spin else img
+    cbox = (round(crop[0] * frame.width), round(crop[1] * frame.height), round(crop[2] * frame.width), round(crop[3] * frame.height))
+    cimg = frame.crop(cbox) if cbox[2] > cbox[0] and cbox[3] > cbox[1] else frame
+    del frame
+    shown_wh = None
     for size in tiers:
         sc = min(1.0, size / max(cimg.width, cimg.height))
         im = cimg if sc == 1 else cimg.resize((max(1, round(cimg.width * sc)), max(1, round(cimg.height * sc))), Image.LANCZOS)
+        shown_wh = shown_wh or im.size  # the largest gallery file
         p = os.path.join(out_dir, g, f"c{size}.webp")
         im.save(p + ".tmp", "WEBP", quality=82 if size > 256 else 75, method=4 if size == BIG else 6)
         os.replace(p + ".tmp", p)
@@ -987,7 +1158,8 @@ def build(job: dict, out_dir: str, maxside: int = SIZES[0], log=print, detail: b
         "h": img.height,
         "crop": crop,
         "filters": [f["filter"] for f in used],
-        "score": {"sources": nsrc, "fill": round(fill, 5), "valid": round(frac_valid, 3), "stretch": round(k, 2), "balance": balance, "mono": round(mono, 3), "crop": round(crop_frac, 3), "fine": round(fine, 2)},
+        "score": {"sources": nsrc, "fill": round(fill, 5), "valid": round(frac_valid, 3), "stretch": round(k, 2), "balance": balance, "mono": round(mono, 3), "crop": round(crop_frac, 3), "fine": round(fine, 2),
+                  "spin": spin, "cw": shown_wh[0], "ch": shown_wh[1]},
         "files": files,
         "mb": round(nbytes / 1e6),
         "s": round(time.time() - t0, 1),

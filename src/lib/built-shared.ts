@@ -12,6 +12,9 @@ export type BuiltImage = {
   crop: number[];
   /** how many times finer than the grid the colours were worked out on the detail was taken (1: same grid) */
   fine: number;
+  /** pixel size of the largest gallery file, when known (the gallery version may be turned so the diffraction
+   * spikes stand upright, so it no longer follows from crop × width/height) */
+  shown: { width: number; height: number } | null;
   filters: string[];
   caption: string | null;
   builtAt: string;
@@ -39,7 +42,7 @@ export const builtShown = (b: Pick<BuiltImage, "url" | "crop">, size: BuiltSize)
 /** The largest gallery version there is. */
 export const builtLargest = (b: Pick<BuiltImage, "url" | "crop" | "width" | "height">) => builtShown(b, builtHasBig(b) ? 4096 : 2048);
 /** `srcset` of the gallery version, so a dense screen gets every pixel Webb recorded and a phone a small file. */
-export function builtSrcSet(b: Pick<BuiltImage, "url" | "crop" | "width" | "height">): string {
+export function builtSrcSet(b: Pick<BuiltImage, "url" | "crop" | "width" | "height"> & { shown?: BuiltImage["shown"] }): string {
   const { width, height } = builtShownSize(b);
   const seen = new Set<number>();
   return BUILT_SIZES.filter((s) => s >= 1024 && (s < 4096 || builtHasBig(b)))
@@ -49,8 +52,10 @@ export function builtSrcSet(b: Pick<BuiltImage, "url" | "crop" | "width" | "heig
     .join(", ");
 }
 /** Pixel size of the gallery version. */
-export const builtShownSize = (b: Pick<BuiltImage, "width" | "height" | "crop">) =>
-  b.crop.length === 4
+export const builtShownSize = (b: Pick<BuiltImage, "width" | "height" | "crop"> & { shown?: BuiltImage["shown"] }) =>
+  b.shown
+    ? b.shown
+    : b.crop.length === 4
     ? { width: Math.round((b.crop[2] - b.crop[0]) * b.width), height: Math.round((b.crop[3] - b.crop[1]) * b.height) }
     : { width: b.width, height: b.height };
 

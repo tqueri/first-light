@@ -211,7 +211,7 @@ async function Detail({ params }: { params: Promise<{ g: string }> }) {
             {[
               ["Download the science data", `The calibrated images for ${b.filters.length === 1 ? "the filter" : `each of the ${b.filters.length} filters`}, straight from NASA's public Webb archive (MAST): measurements of light, not pictures.`],
               ["Line them up on the sky", "Every file records exactly where on the sky each pixel points, so the filters are laid on top of each other using those coordinates."],
-              ["Clean the background", "The faint glow of the sky and the steps between overlapping exposures are measured and removed, and the noisy edges of the mosaic are trimmed."],
+              ["Clean the background", "The faint glow of the sky, the detectors' readout stripes and the steps between overlapping exposures are measured and removed, the empty sky is made neutral grey, and the noisy edges of the mosaic are trimmed. Where one filter has a gap between its detectors, it is filled from the neighbouring filters, and star cores too bright for the detector are filled from around them, as Webb's own picture makers do."],
               ["Balance the colours", "The filters are scaled so that ordinary stars come out white; gas and dust then show their real differences in colour."],
               ["Bring out the faint parts", "One brightness curve lifts faint detail without washing out the bright cores, keeping each star's colour."],
               ["Smooth the noise", "Where the light is faint, grain is smoothed (colour noise more strongly); bright detail is left sharp."],
