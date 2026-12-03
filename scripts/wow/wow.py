@@ -25,7 +25,6 @@ import argparse
 import json
 import math
 import os
-import sys
 import time
 import traceback
 import warnings
@@ -39,6 +38,7 @@ from astropy.wcs.utils import proj_plane_pixel_scales
 from PIL import Image
 from requests.adapters import HTTPAdapter
 from scipy import ndimage as ndi
+from skimage.restoration import denoise_nl_means
 from urllib3.util.retry import Retry
 
 warnings.simplefilter("ignore", FITSFixedWarning)
@@ -48,7 +48,42 @@ S3 = "https://stpubdata.s3.amazonaws.com/jwst/public"
 MAST = "https://mast.stsci.edu/portal/Download/file?uri=mast:JWST/product"
 BLOCK = 2880
 SIZES = (2048, 1024, 256)
-VERSION = 2
+# The look: how far the picture is pushed (palette softness, brightness, colour, local contrast).
+# Nebula-filled frames keep their faint glow (low black point), stars are shrunk and whitened, local contrast
+# and saturation are pushed like the official pictures; empty-sky frames keep a dark, clean background.
+OFFICIAL_POS = [0.0, 0.3, 0.5, 0.65, 0.8, 1.0]
+OFFICIAL_HUE = [230.0, 185.0, 120.0, 70.0, 32.0, 0.0]
+
+LOOK = {
+    "white": 0.12,  # overlap between filter colours (softer, more natural colour)
+    "h65": 70.0, "h80": 32.0, "h100": 0.0,  # hues toward the long-wavelength end (tunable; the rest is fixed)
+    "nb": 0.6,  # weight of narrow-band filters (star balancing inflates line emission)
+    "median": 0.30,  # where a nebula filling the frame puts its median brightness
+    "k": 8.0,  # arcsinh softening, in noise units (larger = gentler)
+    "pc": 0.7,  # share of the per-filter-stretched colour (vs linear colour ratios × one luminance curve)
+    "sat": 1.15,  # vibrance
+    "local": 0.2,  # shadows/highlights local contrast
+    "sharp": 1.0,  # two-scale sharpening amount
+    "floor": 0.02,  # sky level (never pure black)
+    "gamma": 1.0,  # midtone contrast (>1 darker midtones, more contrast)
+}
+# separate looks for frames a nebula or galaxy fills and for mostly empty sky (scripts/wow/tune.py fits both
+# against the official pictures and writes scripts/wow/look.json)
+LOOKS = {"filled": dict(LOOK), "sparse": dict(LOOK)}
+_look_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "look.json")
+if os.path.exists(_look_file):
+    for _cls, _vals in json.load(open(_look_file, encoding="utf-8")).items():
+        LOOKS[_cls].update(_vals)
+
+
+def frame_class(N: dict) -> str:
+    """'filled' when a nebula or galaxy covers a good part of the frame, else 'sparse'."""
+    nsig, norm, V = N["nsig"], N["norm"], N["V"]
+    wts = np.array([1 / max(s, 1e-12) ** 2 for s in nsig])
+    Lw = sum(w * np.where(V, x, 0) for w, x in zip(wts / wts.sum(), norm))
+    sig = noise_sigma(np.where(V, Lw, np.nan)) or 1.0
+    return "filled" if float((nsmooth(Lw / sig, V, 2.0) > 3)[V].mean()) > 0.25 else "sparse"
+VERSION = 4
 
 # ───────────────────────── download ─────────────────────────
 
@@ -240,7 +275,7 @@ def upsample(grid: np.ndarray, shape: tuple[int, int], c: int, order: int = 3) -
     return ndi.map_coordinates(g, [Y, X], order=order, mode="nearest").astype(np.float32)
 
 
-def mesh_background(x: np.ndarray, valid: np.ndarray, cells: float = 6, q: float = 10) -> np.ndarray:
+def mesh_background(x: np.ndarray, valid: np.ndarray, cells: float = 6, q: float = 10, order: int = 3) -> np.ndarray:
     """Sky level on a mesh of cells (q-th percentile of the valid pixels in each), smooth between cells."""
     H, W = x.shape
     c = int(max(32, min(H, W) / cells))
@@ -249,23 +284,27 @@ def mesh_background(x: np.ndarray, valid: np.ndarray, cells: float = 6, q: float
         return np.zeros(x.shape, np.float32)
     idx = ndi.distance_transform_edt(np.isnan(grid), return_distances=False, return_indices=True)
     grid = ndi.median_filter(grid[tuple(idx)], size=3, mode="nearest")
-    return upsample(ndi.gaussian_filter(grid, 0.6, mode="nearest"), x.shape, c)
+    return upsample(ndi.gaussian_filter(grid, 0.6, mode="nearest") if order == 3 else grid, x.shape, c, order=order)
 
 
 def sky_background(x: np.ndarray, valid: np.ndarray) -> np.ndarray:
-    """Background to subtract. A coarse mesh (1/6 of the frame, darkest tenth) keeps nebulae that fill the frame;
-    when the frame is mostly empty sky, a fine mesh (1/14) on the sky between masked sources also removes the
-    steps between exposures of a mosaic (MIRI's warm background changes from one exposure to the next)."""
-    bg = mesh_background(x, valid, 6, 10)
-    r = x - bg
+    """Background to subtract. Where a nebula or galaxy fills the frame: one sky pedestal for the whole frame (a
+    mesh across it would subtract its own glow). Mostly empty sky: a fine mesh on the sky between masked sources,
+    which also removes the steps between the exposures of a mosaic."""
+    coarse = mesh_background(x, valid, 6, 10)
+    r = x - coarse
+    r = r - np.nanmedian(r[valid])  # the 10th-percentile mesh sits ~1.3σ under the sky
     sig = noise_sigma(r)
     if not math.isfinite(sig) or sig <= 0:
-        return bg
-    det = valid & (nsmooth(r, valid, 1.5) > 0.8 * sig)
-    det = ndi.binary_dilation(det, iterations=3)
+        return coarse
+    det = valid & (nsmooth(np.where(valid, r, 0), valid, 1.5) > 0.8 * sig)
+    big = det & ndi.binary_opening(det, iterations=3)  # extended sources get a wider mask
+    det = ndi.binary_dilation(det, iterations=3) | ndi.binary_dilation(big, iterations=10)
     if det[valid].mean() > 0.3:
-        return bg
-    return mesh_background(x, valid & ~det, 14, 50)
+        H, W = x.shape
+        grid = block_reduce(x, valid, int(max(32, min(H, W) / 6)), 10)
+        return np.full(x.shape, float(np.nanpercentile(grid, 5)) if np.isfinite(grid).any() else 0.0, np.float32)
+    return mesh_background(x, valid & ~det, 40, 50, order=1)
 
 
 def local_noise(x: np.ndarray, valid: np.ndarray, sig: float, lag: int = 3) -> np.ndarray:
@@ -285,6 +324,25 @@ def local_noise(x: np.ndarray, valid: np.ndarray, sig: float, lag: int = 3) -> n
     return np.clip(upsample(ndi.gaussian_filter(grid, 0.7, mode="nearest"), x.shape, c), sig, 6 * sig)
 
 
+def fill_cores(x: np.ndarray, holes: np.ndarray) -> np.ndarray:
+    """Fill holes (saturated star centres) with 1.5× the brightest pixel of their rim, softened: a burnt-out core,
+    not a black dot or a pinwheel."""
+    lab, n = ndi.label(holes)
+    if not n:
+        return x
+    ok = np.isfinite(x)
+    rim = ndi.binary_dilation(holes, iterations=2) & ~holes & ok
+    rim_lab = ndi.grey_dilation(lab, size=5) * rim
+    mx = np.array(ndi.maximum(np.where(rim, x, -np.inf), labels=rim_lab, index=np.arange(1, n + 1)), dtype=np.float64)
+    vals = np.where(np.isfinite(mx), 1.5 * mx, np.nan).astype(np.float32)
+    y = x.copy()
+    y[holes] = vals[lab[holes] - 1]
+    fin = np.isfinite(y)
+    sm = nsmooth(np.where(fin, y, 0), fin, 1.0)
+    y[holes & fin] = sm[holes & fin]
+    return y
+
+
 def small_holes(mask: np.ndarray, max_px: int) -> np.ndarray:
     """Enclosed holes in a mask smaller than max_px pixels (saturated star cores)."""
     holes = ndi.binary_fill_holes(mask) & ~mask
@@ -293,6 +351,45 @@ def small_holes(mask: np.ndarray, max_px: int) -> np.ndarray:
     lab, n = ndi.label(holes)
     sizes = ndi.sum(holes, lab, index=np.arange(1, n + 1))
     return np.isin(lab, np.flatnonzero(sizes <= max_px) + 1)
+
+
+def clean_rect(mask: np.ndarray, max_aspect: float = 2.0) -> tuple[int, int, int, int]:
+    """Largest axis-aligned rectangle (x0, y0, x1, y1) of the mask with no gaps, aspect at most max_aspect:
+    what the gallery shows, so a picture never looks unfinished (ragged mosaic edges, holes)."""
+    ys, xs = np.nonzero(mask)
+    if not len(ys):
+        return 0, 0, mask.shape[1], mask.shape[0]
+    by0, by1, bx0, bx1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+    box = mask[by0:by1, bx0:bx1]
+    if box.mean() >= 0.995 and (bx1 - bx0) <= max_aspect * (by1 - by0) and (by1 - by0) <= max_aspect * (bx1 - bx0):
+        return int(bx0), int(by0), int(bx1), int(by1)
+    f = max(1, round(max(mask.shape) / 400))
+    h, w = mask.shape[0] // f, mask.shape[1] // f
+    m = mask[: h * f, : w * f].reshape(h, f, w, f).all(axis=(1, 3))
+    heights = np.zeros(w + 1, int)
+    best = (0, 0, 0, 0, 0)
+    for y in range(h):
+        heights[:w] = np.where(m[y], heights[:w] + 1, 0)
+        stack: list[tuple[int, int]] = []
+        for x in range(w + 1):
+            hx = int(heights[x])
+            start = x
+            while stack and stack[-1][1] >= hx:
+                s0, sh = stack.pop()
+                width = x - s0
+                hh, ww = sh, width
+                if ww > max_aspect * hh:
+                    ww = int(max_aspect * hh)
+                if hh > max_aspect * ww:
+                    hh = int(max_aspect * ww)
+                if hh * ww > best[0]:
+                    cx0 = s0 + (width - ww) // 2
+                    cy1 = y + 1 - (sh - hh) // 2
+                    best = (hh * ww, cx0, cy1 - hh, cx0 + ww, cy1)
+                start = s0
+            stack.append((start, hx))
+    _, x0, y0, x1, y1 = best
+    return x0 * f, y0 * f, x1 * f, y1 * f
 
 
 def smoothstep(x: np.ndarray, a: float, b: float) -> np.ndarray:
@@ -306,7 +403,7 @@ def hue_rgb(h: float) -> np.ndarray:
     return np.array([1 - max(0, min(k(5), 4 - k(5), 1)), 1 - max(0, min(k(3), 4 - k(3), 1)), 1 - max(0, min(k(1), 4 - k(1), 1))], np.float32)
 
 
-def palette(ums: list[float]) -> np.ndarray:
+def palette(ums: list[float], look: dict | None = None) -> np.ndarray:
     """Chromatic order: shortest wavelength blue → longest red. Rows sum per channel to 1, so equal light is white."""
     n = len(ums)
     if n == 1:
@@ -316,18 +413,25 @@ def palette(ums: list[float]) -> np.ndarray:
         return (tint / tint.max())[None, :]
     if n == 2:
         cols = np.stack([hue_rgb(205), hue_rgb(30)])
-    else:  # blue → orange-gold, the range Webb's image makers use (pure red reads as harsh)
-        cols = np.stack([hue_rgb(18 + 207 * (1 - i / (n - 1))) for i in range(n)])
-    cols = 0.78 * cols + 0.22  # overlapping, not pure primaries: softer, more natural colour
+    else:  # the rule of the official pictures, learned from the filter tables of 260 of them: position (half rank,
+        # half log-wavelength) → shortest blue, then cyan, green in the middle, a quick turn through yellow and
+        # orange, longest red
+        lw = np.log(np.array(ums, float))
+        pos = 0.5 * np.arange(n) / (n - 1) + 0.5 * (lw - lw.min()) / max(1e-9, lw.max() - lw.min())
+        look = look or LOOK
+        hues = OFFICIAL_HUE[:3] + [look.get("h65", OFFICIAL_HUE[3]), look.get("h80", OFFICIAL_HUE[4]), look.get("h100", OFFICIAL_HUE[5])]
+        cols = np.stack([hue_rgb(float(np.interp(q, OFFICIAL_POS, hues))) for q in pos])
+    look = look or LOOK
+    cols = (1 - look["white"]) * cols + look["white"]  # a little overlap between filters: softer colour
     return cols / cols.sum(axis=0, keepdims=True)
 
 
 # ───────────────────────── one picture ─────────────────────────
 
 
-def build(job: dict, out_dir: str, maxside: int = SIZES[0], log=print) -> dict:
+def prepare(job: dict, maxside: int = SIZES[0], log=print) -> dict:
+    """Fetch and align: every filter on the reference grid (cached per filter in WOW_LAYER_CACHE)."""
     g = job["g"]
-    t0 = time.time()
     ref = job["ref"]
     ref_url, ref_hdr, _ = fetch(ref["obs_id"])
     n1, n2 = ref_hdr["NAXIS1"], ref_hdr["NAXIS2"]
@@ -342,10 +446,17 @@ def build(job: dict, out_dir: str, maxside: int = SIZES[0], log=print) -> dict:
     layers, used, nbytes = [], [], 0
     cache = os.environ.get("WOW_LAYER_CACHE")
     cfile = os.path.join(cache, f"{g}.npz") if cache else None
+    cached: dict[str, tuple[np.ndarray, dict]] = {}
     if cfile and os.path.exists(cfile):
         z = np.load(cfile, allow_pickle=True)
-        layers, used = list(z["layers"]), list(z["used"])
-    for f in ([] if layers else job["filters"]):
+        cached = {u["obs_id"]: (L, u) for L, u in zip(z["layers"], z["used"]) if L.shape == (H, W)}
+    fresh = False
+    for f in job["filters"]:
+        if f["obs_id"] in cached:
+            L, u = cached[f["obs_id"]]
+            layers.append(L)
+            used.append(u)
+            continue
         try:
             url, hdr, off = (ref_url, ref_hdr, None) if f["obs_id"] == ref["obs_id"] else fetch(f["obs_id"])
             if off is None:
@@ -371,28 +482,47 @@ def build(job: dict, out_dir: str, maxside: int = SIZES[0], log=print) -> dict:
                 continue
             layers.append(L)
             used.append(f)
+            fresh = True
         except Exception as e:  # noqa: BLE001 - a missing filter is not fatal
             log(f"  {g}: skipped {f['filter']}: {e}")
     if not layers:
         raise IOError("no usable filter")
-    if cfile and not os.path.exists(cfile):
+    if cfile and fresh:
         os.makedirs(cache, exist_ok=True)
-        np.savez(cfile, layers=np.stack(layers), used=np.array(used, dtype=object))
-    marks = {"read": round(time.time() - t0, 1)}
+        keep = [(L, u) for o, (L, u) in cached.items() if o not in {x["obs_id"] for x in used}]
+        allL = layers + [L for L, _ in keep]
+        allU = used + [u for _, u in keep]
+        np.savez(cfile + ".tmp.npz", layers=np.stack(allL), used=np.array(allU, dtype=object))
+        os.replace(cfile + ".tmp.npz", cfile)
+    return {"layers": layers, "used": used, "nbytes": nbytes, "scale_px": scale_ref * B * 3600}
 
+
+def render(layers: list[np.ndarray], used: list[dict], scale_px: float, look: dict | None = None) -> dict:
+    """layers: one array per filter on the same grid (row 0 = FITS bottom); scale_px: arcsec per pixel.
+    Returns the picture (3,H,W in 0..1) and what scoring needs."""
+    return colourise(normalise(layers, used, scale_px), look)
+
+
+def normalise(layers: list[np.ndarray], used: list[dict], scale_px: float) -> dict:
+    """What does not depend on the look: background, noise, balance, gaps."""
     # ── per filter: sky background (coarse mesh), noise ──
     subs, sigs = [], []
     for L in layers:
         # detector and mosaic edges are unreliable (glow, partial exposures): trim ~1″ (but not around the
         # small holes of saturated star cores)
         fin = np.isfinite(L)
-        V = (ndi.distance_transform_edt(fin | small_holes(fin, max(3000, int(0.006 * fin.size)))) > max(2.0, 1.0 / (scale_ref * B * 3600))) & fin
+        cores = small_holes(fin, max(3000, int(0.006 * fin.size)))
+        L = fill_cores(L, cores)
+        fin = np.isfinite(L)
+        V = (ndi.distance_transform_edt(fin) > max(2.0, 1.0 / (scale_px))) & fin
         x = np.where(V, L, np.nan)
         x = x - sky_background(x, V)
         sg = noise_sigma(x)
         sg = sg if math.isfinite(sg) and sg > 0 else 1.0
         # far below the sky noise is not light: saturated star centres can come out strongly negative
-        x[x < -6 * sg] = np.nan
+        neg = ndi.binary_dilation(np.nan_to_num(x, nan=0) < -6 * sg, iterations=1) & V
+        if neg.any():
+            x = fill_cores(np.where(neg, np.nan, x), neg)
         sigs.append(sg)
         subs.append(x)
     # ── balance, like a photographer: stars and compact galaxies (sharp peaks seen in every filter) come out white
@@ -403,23 +533,29 @@ def build(job: dict, out_dir: str, maxside: int = SIZES[0], log=print) -> dict:
     peaks = np.logical_and.reduce([np.nan_to_num(h / s) > 25 for h, s in zip(hps, sigs)])
     common = np.logical_and.reduce([np.nan_to_num(x / s) > 12 for x, s in zip(subs, sigs)])
     balance = "stars" if peaks.sum() >= 40 else "bright" if common.sum() >= 50 else "noise"
-    norm = []
-    for x, s, h in zip(subs, sigs, hps):
+    def ap_flux(x: np.ndarray, v: np.ndarray) -> np.ndarray:  # 7×7 box minus the local annulus out to 15×15
+        x0 = np.where(v, x, 0).astype(np.float32)
+        s7, s15 = ndi.uniform_filter(x0, 7) * 49, ndi.uniform_filter(x0, 15) * 225
+        return s7 - 49 * (s15 - s7) / (225 - 49)
+    norm, nsig = [], []
+    for x, s, h, f in zip(subs, sigs, hps, used):
         if balance == "stars":
-            ref_level = float(np.median(h[peaks]))
+            ref_level = float(np.median(ap_flux(x, np.isfinite(x))[peaks]))
         elif balance == "bright":
             ref_level = float(np.median(x[common]))
         else:
             ref_level = max(float(np.nanpercentile(x, 99.5)), 30 * s)
-        norm.append(x / max(ref_level, 1e-12))
+        ref_level = max(ref_level, 1e-12)
+        w = LOOK["nb"] if f["filter"].endswith("N") else 1.0
+        norm.append(w * x / ref_level)
+        nsig.append(w * s / ref_level)
     n = len(norm)
-    marks["bg"] = round(time.time() - t0, 1)
     valid = [np.isfinite(x) for x in norm]
     anyv = np.logical_or.reduce(valid)
 
     # ── fill one filter's narrow gaps (detector gaps, chip edges) from the others ──
     if n > 1:
-        r = min(40, max(3, round(6.0 / (scale_ref * B * 3600))))  # gaps up to ~12″ wide
+        r = min(40, max(3, round(6.0 / (scale_px))))  # gaps up to ~12″ wide
         for i in range(n):
             V = valid[i]
             holes = closing(V, r) & ~V & anyv
@@ -438,58 +574,113 @@ def build(job: dict, out_dir: str, maxside: int = SIZES[0], log=print) -> dict:
     if frac_valid < 0.02:
         raise IOError("filters do not overlap")
 
-    marks["fill"] = round(time.time() - t0, 1)
-    # ── colour ──
-    pal = palette([f["um"] for f in used])
-    stack = np.stack([np.where(V, x, 0) for x in norm])  # n,H,W
-    rgb = np.einsum("nc,nhw->chw", pal, stack)
-    I = rgb.mean(axis=0) if n > 1 else stack[0]
-    sig = noise_sigma(np.where(V, I, np.nan))
-    if not math.isfinite(sig) or sig <= 0:
-        sig = float(np.std(I[V])) or 1.0
-    t = I / sig  # brightness in units of the noise
+    return {"norm": norm, "nsig": nsig, "V": V, "n": n, "used": used, "frac_valid": frac_valid, "balance": balance}
 
-    # ── noise reduction: smooth where faint, keep detail where bright ──
+
+def colourise(N: dict, look: dict | None = None) -> dict:
+    """The look proper, on normalise()'s output. Each filter is stretched with the same curve and coloured (the soft,
+    many-toned look of the official pictures), blended with linear colour ratios × one luminance curve; a soft toe
+    instead of a hard black; faint colour neutralised; luminance denoised (non-local means) where faint; gentle local
+    contrast and clamped two-scale sharpening; burnt-out cores white."""
+    cls = frame_class(N)
+    look = look or LOOKS[cls]
+    norm, nsig, V, n, used, frac_valid, balance = N["norm"], N["nsig"], N["V"], N["n"], N["used"], N["frac_valid"], N["balance"]
+    pal = palette([f["um"] for f in used], look)
     V = ndi.binary_erosion(V, iterations=1)
-    Is = nsmooth(I, V, 1.1)
-    m = smoothstep(t, 3, 25)
-    Id = m * I + (1 - m) * Is
-    pos = np.maximum(I, 0)
-    cs = np.stack([nsmooth(c, V, 2.5) for c in rgb]) / np.maximum(nsmooth(pos, V, 2.5), 1e-6)[None]
-    c = rgb / np.maximum(I, 1e-6)[None]
-    mc = smoothstep(t, 8, 60)[None]
-    chroma = np.where(I[None] > 0, mc * c + (1 - mc) * cs, 1.0) if n > 1 else np.ones_like(rgb)
-    chroma = np.clip(chroma, 0, 4)
+    X = [np.where(V, x, 0).astype(np.float32) for x in norm]
+    # deep luminance: filters weighted by inverse variance
+    wts = np.array([1 / max(s, 1e-12) ** 2 for s in nsig])
+    wts /= wts.sum()
+    Lw = sum(w * x for w, x in zip(wts, X))
+    sig = noise_sigma(np.where(V, Lw, np.nan))
+    if not math.isfinite(sig) or sig <= 0:
+        sig = float(np.std(Lw[V])) or 1.0
+    t = Lw / sig  # brightness in units of the noise
+    snr2 = nsmooth(t, V, 2.0)
+    sl = local_noise(Lw, V, sig)
+    depth = smoothstep(-(sl / sig), -3.0, -1.8)  # 1 where the noise is normal, 0 where ≥3× (few exposures)
 
-    # ── stretch (one curve on the brightness, colours kept) ──
-    sl = local_noise(I, V, sig)
-    x = np.maximum(Id - 2.5 * sl, 0) / sig  # black point 2.5× the local noise: noisy edges go dark
+    def toe(v: np.ndarray, soft: float) -> np.ndarray:  # soft black: no clipping, the sky stays a little above 0
+        return 0.5 * (v + np.sqrt(v * v + soft * soft))
+
+    # stretch parameters, from the luminance (noise units)
+    x = toe((Lw - 0.5 * sl) / sig, 1.0)
     T = max(float(np.percentile(x[V], 99.95)), 30.0)
     med = float(np.median(x[V]))
     f = lambda k: np.arcsinh(med / k) / np.arcsinh(T / k)  # noqa: E731
-    k = 8.0
-    if f(k) > 0.22:  # filled frame (nebula, galaxy): soften so the bright parts keep their contrast
+    k = look["k"]
+    if f(k) > look["median"]:  # a nebula or galaxy filling the frame: soften so its bright parts keep contrast
         lo, hi = k, T
         for _ in range(40):
             mid = math.sqrt(lo * hi)
-            lo, hi = (mid, hi) if f(mid) > 0.22 else (lo, mid)
+            lo, hi = (mid, hi) if f(mid) > look["median"] else (lo, mid)
         k = hi
-    lum = np.arcsinh(x / k) / np.arcsinh(T / k)
-    depth = smoothstep(-(sl / sig), -3.0, -1.8)  # 1 where the noise is normal, 0 where ≥3× (few exposures)
-    lum = lum * depth
-    out = chroma * lum[None]
-    peak = out.max(axis=0)
-    out = np.where(peak[None] > 1, out / np.maximum(peak, 1e-6)[None], out)  # bright cores keep their colour
-    L = out.mean(axis=0, keepdims=True)
-    out = np.clip(L + 1.2 * (out - L), 0, 1)  # a little more colour
+    curve = lambda v: np.arcsinh(np.maximum(v, 0) / k) / np.arcsinh(T / k)  # noqa: E731
+    lum = curve(x)
+    # path 1: every filter through the same curve, then coloured (stars stay white, ratios are compressed)
+    S = [curve(toe((xi - 0.5 * si) / sig, si / sig)) for xi, si in zip(X, nsig)]
+    rgb_pc = np.einsum("nc,nhw->chw", pal, np.stack(S)) if n > 1 else np.repeat(S[0][None], 3, 0) * pal[0][:, None, None]
+    # path 2: linear colour ratios × the luminance curve
+    lin = np.einsum("nc,nhw->chw", pal, np.stack(X)) if n > 1 else np.repeat(X[0][None], 3, 0) * pal[0][:, None, None]
+    Ilin = lin.mean(axis=0)
+    chroma = np.where(Ilin[None] > 0, lin / np.maximum(Ilin, 1e-9)[None], 1.0).clip(0, 4)
+    out = look["pc"] * rgb_pc + (1 - look["pc"]) * chroma * lum[None]
+
+    # colour where faint is noise: neutral below SNR ~1.5, full colour above ~6; chroma smoothed below SNR 20
+    Y = out.mean(axis=0)
+    C = out / np.maximum(Y, 1e-6)[None]
+    C = 1 + (C - 1) * smoothstep(snr2, 1.5, 6)[None]
+    Cs = np.stack([nsmooth(c * Y, V, 4.0) for c in C]) / np.maximum(nsmooth(Y, V, 4.0), 1e-6)[None]
+    mc = smoothstep(snr2, 8, 20)[None]
+    C = (mc * C + (1 - mc) * Cs).clip(0, 4)
+    # luminance noise: non-local means where faint (and where the data is shallow)
+    Yv = np.where(V, Y, 0).astype(np.float32)
+    sky = V & (snr2 < 2)
+    s_est = float(np.std(Yv[sky])) if sky.sum() > 500 else float(np.std(Yv[V])) * 0.1
+    Yd = denoise_nl_means(Yv, patch_size=5, patch_distance=6, h=0.8 * max(s_est, 1e-4), fast_mode=True)
+    a = np.maximum(1 - smoothstep(snr2, 2, 10), 1 - depth)
+    Y = a * Yd + (1 - a) * Yv
+    # local contrast: compress the large scale, keep the detail
+    if look["local"]:
+        base = nsmooth_wide(Y, V, max(8.0, min(Y.shape) / 25))
+        Ylc = 0.5 + 0.85 * (base - 0.5) + 1.2 * np.clip(Y - base, -0.4 * base, None)
+        Y = Y + look["local"] * (Ylc - Y)
+    # sharpening at two scales where the signal is strong, without overshoot
+    if look["sharp"]:
+        d = 0.5 * (Y - ndi.gaussian_filter(Y, 0.8)) + 0.25 * (Y - ndi.gaussian_filter(Y, 2.5))
+        Ys = Y + look["sharp"] * d * smoothstep(t, 5, 20)
+        Y = np.clip(Ys, ndi.minimum_filter(Y, 5), ndi.maximum_filter(Y, 5))
+    Y = np.clip(Y, 0, None) ** look["gamma"]
+    # burnt-out cores go white
+    wcore = smoothstep(Y, 0.8, 1.0)[None]
+    C = C * (1 - wcore) + wcore
+    out = C * Y[None]
+    # vibrance: more colour where there is little
+    m = out.mean(axis=0, keepdims=True)
+    satur = (out.max(axis=0, keepdims=True) - out.min(axis=0, keepdims=True)) / np.maximum(out.max(axis=0, keepdims=True), 1e-6)
+    out = m + (out - m) * (1 + (look["sat"] - 1) * (1 - satur))
+    out = np.clip(look["floor"] + (1 - look["floor"]) * out, 0, 1)
     out[:, ~V] = 0
-    # saturated star cores come as "no data" holes: fill small enclosed ones from their bright rim
+    # any hole left (saturated in every filter): smooth fill from around it
     core = small_holes(V, max(3000, int(0.006 * V.size)))
     if core.any():
-        idx = ndi.distance_transform_edt(~V, return_distances=False, return_indices=True)
-        out[:, core] = out[:, idx[0][core], idx[1][core]]
+        for c in range(3):
+            fillv = nsmooth(out[c], V, 3.0)
+            out[c][core] = fillv[core]
         V = V | core
 
+    return {"out": out, "V": V, "depth": depth, "t": t, "norm": norm, "n": n, "lum": Y, "frac_valid": frac_valid, "k": k, "balance": balance, "cls": cls}
+
+
+def build(job: dict, out_dir: str, maxside: int = SIZES[0], log=print) -> dict:
+    g = job["g"]
+    t0 = time.time()
+    P = prepare(job, maxside, log)
+    used, nbytes = P["used"], P["nbytes"]
+    marks = {"read": round(time.time() - t0, 1)}
+    Rr = render(P["layers"], used, P["scale_px"], LOOK)
+    out, V, depth, t, norm, n, lum = Rr["out"], Rr["V"], Rr["depth"], Rr["t"], Rr["norm"], Rr["n"], Rr["lum"]
+    frac_valid, k, balance = Rr["frac_valid"], Rr["k"], Rr["balance"]
     marks["stretch"] = round(time.time() - t0, 1)
     # ── score: is there anything to look at? ──
     det = nsmooth(t, V, 1.0) > 5
@@ -526,6 +717,18 @@ def build(job: dict, out_dir: str, maxside: int = SIZES[0], log=print) -> dict:
         im.save(p + ".tmp", "WEBP", quality=82 if size > 256 else 75, method=6)
         os.replace(p + ".tmp", p)
         files[size] = os.path.getsize(p)
+    # gallery / home versions: the largest clean rectangle (no ragged edges, no holes)
+    shown = np.flipud(V & (depth > 0.5)) if isinstance(depth, np.ndarray) else np.flipud(V)
+    x0, y0, x1, y1 = clean_rect(shown)
+    crop_frac = (x1 - x0) * (y1 - y0) / max(1, img.width * img.height)
+    cimg = img.crop((x0, y0, x1, y1)) if x1 > x0 and y1 > y0 else img
+    for size in SIZES:
+        sc = min(1.0, size / max(cimg.width, cimg.height))
+        im = cimg if sc == 1 else cimg.resize((max(1, round(cimg.width * sc)), max(1, round(cimg.height * sc))), Image.LANCZOS)
+        p = os.path.join(out_dir, g, f"c{size}.webp")
+        im.save(p + ".tmp", "WEBP", quality=82 if size > 256 else 75, method=6)
+        os.replace(p + ".tmp", p)
+        files[f"c{size}"] = os.path.getsize(p)
     return {
         "g": g,
         "status": "rejected" if reason else "ok",
@@ -533,8 +736,9 @@ def build(job: dict, out_dir: str, maxside: int = SIZES[0], log=print) -> dict:
         "v": VERSION,
         "w": img.width,
         "h": img.height,
+        "crop": [round(x0 / img.width, 4), round(y0 / img.height, 4), round(x1 / img.width, 4), round(y1 / img.height, 4)],
         "filters": [f["filter"] for f in used],
-        "score": {"sources": nsrc, "fill": round(fill, 5), "valid": round(frac_valid, 3), "stretch": round(k, 2), "balance": balance, "mono": round(mono, 3)},
+        "score": {"sources": nsrc, "fill": round(fill, 5), "valid": round(frac_valid, 3), "stretch": round(k, 2), "balance": balance, "mono": round(mono, 3), "crop": round(crop_frac, 3)},
         "files": files,
         "mb": round(nbytes / 1e6),
         "s": round(time.time() - t0, 1),
@@ -542,9 +746,13 @@ def build(job: dict, out_dir: str, maxside: int = SIZES[0], log=print) -> dict:
     }
 
 
-def run_one(args: tuple[dict, str]) -> dict:
-    job, out_dir = args
+def run_one(args: tuple[dict, str, bool]) -> dict:
+    job, out_dir, fetch_only = args
     try:
+        if fetch_only:
+            t0 = time.time()
+            P = prepare(job)
+            return {"g": job["g"], "status": "fetched", "filters": [f["filter"] for f in P["used"]], "mb": round(P["nbytes"] / 1e6), "s": round(time.time() - t0, 1)}
         return build(job, out_dir)
     except Exception as e:  # noqa: BLE001
         return {"g": job["g"], "status": "error", "reason": f"{type(e).__name__}: {e}"[:300], "trace": traceback.format_exc()[-800:]}
@@ -558,18 +766,19 @@ def main() -> None:
     ap.add_argument("--only", default="")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--redo", action="store_true", help="rebuild jobs already in results.jsonl")
+    ap.add_argument("--fetch-only", action="store_true", help="only download and align into WOW_LAYER_CACHE")
     a = ap.parse_args()
     jobs = json.load(open(a.jobs))["jobs"]
     if a.only:
         want = set(a.only.split(","))
         jobs = [j for j in jobs if j["g"] in want]
     os.makedirs(a.out, exist_ok=True)
-    res_path = os.path.join(a.out, "results.jsonl")
+    res_path = os.path.join(a.out, "fetched.jsonl" if a.fetch_only else "results.jsonl")
     done = set()
     if os.path.exists(res_path) and not a.redo:
         for line in open(res_path):
             r = json.loads(line)
-            if r["status"] != "error" and r.get("v") == VERSION:
+            if r["status"] != "error" and (a.fetch_only or r.get("v") == VERSION):
                 done.add(r["g"])
     todo = [j for j in jobs if j["g"] not in done]
     if a.limit:
@@ -577,7 +786,7 @@ def main() -> None:
     print(f"{len(todo)} to build ({len(done)} already done), {sum(j['bytes'] for j in todo) / 1e9:.0f} GB, {a.workers} workers", flush=True)
     t0, k, gb = time.time(), 0, 0.0
     with ProcessPoolExecutor(max_workers=a.workers) as ex, open(res_path, "a") as res:
-        futs = {ex.submit(run_one, (j, a.out)): j for j in todo}
+        futs = {ex.submit(run_one, (j, a.out, a.fetch_only)): j for j in todo}
         for fut in as_completed(futs):
             r = fut.result()
             k += 1

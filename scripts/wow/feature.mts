@@ -46,6 +46,7 @@ const auto = rows
       r.score.fill >= 0.05 &&
       r.score.sources >= 150 &&
       r.score.valid >= 0.5 &&
+      ((r.score as { crop?: number }).crop ?? 1) >= 0.35 && // the clean gallery crop keeps most of the picture
       r.target &&
       !GENERIC.test(r.target.replace(/_/g, " ")),
   )

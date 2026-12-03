@@ -46,6 +46,8 @@ model BuiltImage {
   url           String?
   width         Int?
   height        Int?
+  /// clean rectangle shown in the gallery [x0, y0, x1, y1] as fractions of width/height (c<size>.webp)
+  crop          Float[]  @default([])
   filters       String[] @default([])
   /// quality measures from the build (sources, fill, valid, ...)
   score         Json?

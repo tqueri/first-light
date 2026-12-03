@@ -1,10 +1,10 @@
 /* eslint-disable @next/next/no-img-element -- pictures come from Vercel Blob at their final size */
 import Link from "next/link";
 import { Crosshair } from "lucide-react";
-import { builtColours, builtFile, builtSkyHref, type BuiltImage } from "@/lib/built-shared";
+import { builtColours, builtShown, builtSkyHref, type BuiltImage } from "@/lib/built-shared";
 import { prettyTarget } from "@/lib/format";
 
-type Item = Pick<BuiltImage, "g" | "url" | "filters" | "target" | "kind" | "instrument" | "ra" | "dec" | "size">;
+type Item = Pick<BuiltImage, "g" | "url" | "crop" | "filters" | "target" | "kind" | "instrument" | "ra" | "dec" | "size">;
 
 /** A horizontal, snap-scrolling row of pictures built on deepframe (home page, gallery). */
 export function BuiltStrip({ items }: { items: Item[] }) {
@@ -14,7 +14,7 @@ export function BuiltStrip({ items }: { items: Item[] }) {
         <figure key={b.g} className="group w-[300px] shrink-0 snap-start md:w-[340px]">
           <Link href={`/gallery/built/${b.g}`} className="relative block aspect-[4/3] overflow-hidden rounded-sm border border-line bg-black">
             <img
-              src={builtFile(b.url, 1024)}
+              src={builtShown(b, 1024)}
               alt={`Colour picture of ${prettyTarget(b.target)} built on deepframe from Webb ${b.instrument} data`}
               loading="lazy"
               decoding="async"

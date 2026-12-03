@@ -1,0 +1,2 @@
+-- AlterTable
+ALTER TABLE "built_images" ADD COLUMN     "crop" DOUBLE PRECISION[] DEFAULT ARRAY[]::DOUBLE PRECISION[];

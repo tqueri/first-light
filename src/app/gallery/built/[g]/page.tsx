@@ -6,7 +6,7 @@ import { Suspense } from "react";
 import { ArrowLeft, ArrowRight, ArrowUpRight, Crosshair } from "lucide-react";
 import { GalleryKeys } from "@/components/gallery/gallery-keys";
 import { Reveal } from "@/components/reveal";
-import { BUILT_CREDIT, builtColours, builtFile, builtSkyHref, getBuiltFeatured, getBuiltImage, getOfficialPicturesNear, type BuiltImage } from "@/lib/built";
+import { BUILT_CREDIT, builtColours, builtShown, builtShownSize, builtSkyHref, getBuiltFeatured, getBuiltImage, getOfficialPicturesNear, type BuiltImage } from "@/lib/built";
 import { fmtMjd, prettyTarget } from "@/lib/format";
 import { decToDms, raToHms } from "@/lib/sky-math";
 
@@ -23,7 +23,7 @@ export async function generateMetadata({ params }: PageProps<"/gallery/built/[g]
   return {
     title: `${prettyTarget(b.target)} · built here`,
     description: (b.caption ?? `A colour picture of ${prettyTarget(b.target)} assembled on deepframe from Webb's raw science data.`).slice(0, 200),
-    openGraph: { images: [{ url: builtFile(b.url, 1024) }] },
+    openGraph: { images: [{ url: builtShown(b, 1024) }] },
   };
 }
 
@@ -63,7 +63,7 @@ async function Detail({ params }: { params: Promise<{ g: string }> }) {
     ["Public since", fmtMjd(b.released, { day: "numeric", month: "long", year: "numeric" })],
     ["Sky position", `${raToHms(b.ra)} · ${decToDms(b.dec)}`],
     ["Field of view", `${(b.size * 60).toFixed(1)}′ across`],
-    ["Picture", `${b.width.toLocaleString("en-US")} × ${b.height.toLocaleString("en-US")} px`],
+    ["Picture", `${builtShownSize(b).width.toLocaleString("en-US")} × ${builtShownSize(b).height.toLocaleString("en-US")} px`],
   ];
   if (b.programme.id) rows.push(["Programme", <Link key="p" href={`/archive?q=${b.programme.id}`} className="link-underline">{b.programme.title ?? `#${b.programme.id}`}</Link>]);
 
@@ -71,12 +71,11 @@ async function Detail({ params }: { params: Promise<{ g: string }> }) {
     <article className="pt-16">
       {/* ── the picture ── */}
       <section className="relative border-b border-line bg-black">
-        <a href={builtFile(b.url, 2048)} target="_blank" rel="noreferrer" title="Open the full-size picture">
+        <a href={builtShown(b, 2048)} target="_blank" rel="noreferrer" title="Open the full-size picture">
           <img
-            src={builtFile(b.url, 2048)}
+            src={builtShown(b, 2048)}
             alt={`Colour picture of ${name} built on deepframe from Webb ${b.instrument} data (${b.filters.join(", ")})`}
-            width={b.width}
-            height={b.height}
+            {...builtShownSize(b)}
             className="mx-auto max-h-[min(80svh,1000px)] w-auto max-w-full object-contain"
           />
         </a>
@@ -202,7 +201,7 @@ async function Detail({ params }: { params: Promise<{ g: string }> }) {
             </div>
             <p className="mt-4 text-[13px] text-muted">
               {colours.length > 1
-                ? "Shortest wavelength shown blue, longest orange: the same order as the colours of visible light."
+                ? "Shortest wavelength shown blue, longest red: the same order as the colours of visible light, and the same colour rule as the official Webb pictures."
                 : "A single filter: shown in a tint that hints at its wavelength."}
             </p>
           </Reveal>
@@ -234,7 +233,7 @@ function Neighbour({ b, dir }: { b: BuiltImage; dir: "prev" | "next" }) {
   const name = prettyTarget(b.target);
   const thumb = (
     <span className="relative h-9 w-12 shrink-0 overflow-hidden rounded-sm border border-line bg-ink-2">
-      <img src={builtFile(b.url, 256)} alt="" className="absolute inset-0 h-full w-full object-cover" />
+      <img src={builtShown(b, 256)} alt="" className="absolute inset-0 h-full w-full object-cover" />
     </span>
   );
   return (

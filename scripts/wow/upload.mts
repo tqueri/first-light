@@ -18,7 +18,7 @@ import type { WowHidden } from "./jobs.mts";
 process.loadEnvFile?.(".env.local");
 const ROOT = path.resolve(".cache/wow");
 const OUT = path.join(ROOT, "out");
-const SIZES = [256, 1024, 2048] as const;
+const SIZES = [256, 1024, 2048, "c256", "c1024", "c2048"] as const;
 const watch = process.argv.includes("--watch");
 
 type Result = {
@@ -30,6 +30,7 @@ type Result = {
   h?: number;
   filters?: string[];
   score?: Record<string, unknown>;
+  crop?: number[];
 };
 
 const db = new pg.Pool({ connectionString: process.env.POSTGRES_URL, max: 3 });
@@ -40,14 +41,14 @@ async function known(): Promise<Map<string, string>> {
   return new Map(rows.map((r) => [r.g, `${r.status}:${r.version}`]));
 }
 
-async function upsert(r: { g: string; status: string; reason?: string | null; version?: number; url?: string | null; w?: number; h?: number; filters?: string[]; score?: unknown }) {
+async function upsert(r: { g: string; status: string; reason?: string | null; version?: number; url?: string | null; w?: number; h?: number; filters?: string[]; score?: unknown; crop?: number[] }) {
   await db.query(
-    `insert into built_images (g, status, reason, version, url, width, height, filters, score, built_at)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+    `insert into built_images (g, status, reason, version, url, width, height, filters, score, crop, built_at)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
      on conflict (g) do update set status = excluded.status, reason = excluded.reason, version = excluded.version,
        url = coalesce(excluded.url, built_images.url), width = excluded.width, height = excluded.height,
-       filters = excluded.filters, score = excluded.score, built_at = now()`,
-    [r.g, r.status, r.reason ?? null, r.version ?? 1, r.url ?? null, r.w ?? null, r.h ?? null, r.filters ?? [], r.score ? JSON.stringify(r.score) : null],
+       filters = excluded.filters, score = excluded.score, crop = excluded.crop, built_at = now()`,
+    [r.g, r.status, r.reason ?? null, r.version ?? 1, r.url ?? null, r.w ?? null, r.h ?? null, r.filters ?? [], r.score ? JSON.stringify(r.score) : null, r.crop ?? []],
   );
 }
 
@@ -55,6 +56,7 @@ async function uploadOne(r: Result): Promise<string> {
   let url = "";
   for (const size of SIZES) {
     const file = path.join(OUT, r.g, `${size}.webp`);
+    if (!fs.existsSync(file)) continue; // pictures built before cropping existed
     const blob = await put(`sky/v${r.v}/${r.g}/${size}.webp`, fs.readFileSync(file), {
       access: "public",
       addRandomSuffix: false,
@@ -62,7 +64,7 @@ async function uploadOne(r: Result): Promise<string> {
       contentType: "image/webp",
       cacheControlMaxAge: 31_536_000, // paths are versioned
     });
-    url = blob.url.replace(/\/\d+\.webp$/, "");
+    url = blob.url.replace(/\/c?\d+\.webp$/, "");
   }
   return url;
 }
@@ -70,11 +72,13 @@ async function uploadOne(r: Result): Promise<string> {
 async function pass(): Promise<number> {
   const have = await known();
   let wrote = 0;
-  // engineering pointings
+  // engineering pointings, and observations ESA/Webb already published as official pictures
   const jobsFile = path.join(ROOT, "jobs.json");
+  const hiddenSet = new Set<string>();
   if (fs.existsSync(jobsFile)) {
     const { hidden } = JSON.parse(fs.readFileSync(jobsFile, "utf8")) as { hidden: WowHidden[] };
     for (const h of hidden) {
+      hiddenSet.add(h.g);
       if (have.get(h.g) === "hidden:1") continue;
       await upsert({ g: h.g, status: "hidden", reason: h.reason });
       wrote++;
@@ -93,7 +97,7 @@ async function pass(): Promise<number> {
       /* a line still being written */
     }
   }
-  const todo = [...latest.values()].filter((r) => r.status !== "error" && have.get(r.g) !== `${r.status}:${r.v}`);
+  const todo = [...latest.values()].filter((r) => r.status !== "error" && !hiddenSet.has(r.g) && have.get(r.g) !== `${r.status}:${r.v}`);
   const queue = [...todo];
   let failed = 0;
   await Promise.all(
@@ -101,7 +105,7 @@ async function pass(): Promise<number> {
       for (let r = queue.shift(); r; r = queue.shift()) {
         try {
           const url = r.status === "ok" ? await uploadOne(r) : null;
-          await upsert({ g: r.g, status: r.status, reason: r.reason, version: r.v, url, w: r.w, h: r.h, filters: r.filters, score: r.score });
+          await upsert({ g: r.g, status: r.status, reason: r.reason, version: r.v, url, w: r.w, h: r.h, filters: r.filters, score: r.score, crop: r.crop });
           wrote++;
           if (wrote % 100 === 0) console.log(`  ${wrote} written`);
         } catch (e) {

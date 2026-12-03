@@ -20,7 +20,7 @@
     "ingest:placements": "tsx scripts/with-db.mts tsx scripts/ingest-placements.mts",
     "ingest": "pnpm ingest:gallery && pnpm ingest:avm && pnpm ingest:exo && pnpm ingest:mast",
     "lab:build": "tsx scripts/with-db.mts tsx scripts/build-lab.mts",
-    "wow:jobs": "tsx scripts/wow/jobs.mts",
+    "wow:jobs": "tsx --env-file=.env.local scripts/wow/jobs.mts",
     "wow:build": ".venv/Scripts/python -u -I scripts/wow/wow.py",
     "wow:upload": "tsx scripts/wow/upload.mts",
     "wow:feature": "tsx scripts/wow/feature.mts"

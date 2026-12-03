@@ -50,3 +50,4 @@ next-env.d.ts
 
 # python env for the offline image pipeline (scripts/wow)
 /.venv
+__pycache__/
