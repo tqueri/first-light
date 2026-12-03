@@ -911,8 +911,8 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
               if (tilesLoading.size < TILE_MAX_LOADING && !tilesLoading.has(s)) {
                 if (s.tex <= 192 && px > 80) loadTile(s, 768);
                 else if (s.tex === 768 && px > 1000) loadTile(s, 1280);
-                // Webb's own pixels, where the picture was built that fine and fills the screen
-                else if (s.tex === 1280 && s.t.x && px * renderer.getPixelRatio() > 2200) loadTile(s, 2560);
+                // Webb's own pixels, once the 2048 px file would be stretched (px is √area: a long picture is wider than that)
+                else if (s.tex === 1280 && s.t.x && px * renderer.getPixelRatio() > 1500) loadTile(s, 2560);
               }
               if (s.tex && (!bestTile || px > bestTile.px)) bestTile = { s, px };
             }
