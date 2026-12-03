@@ -4,6 +4,8 @@ import { Reveal } from "@/components/reveal";
 import { FeaturedComparisons, type FeaturedPair } from "@/components/gallery/featured-comparisons";
 import { GalleryGrid, type GridItem } from "@/components/gallery/gallery-grid";
 import { cleanTitle, detailRendition, instrumentsOf } from "@/components/gallery/utils";
+import { BuiltStrip } from "@/components/built/built-strip";
+import { getBuiltFeatured } from "@/lib/built";
 import { getGallery } from "@/lib/data";
 import { getImagesByIds } from "@/lib/data-gallery";
 import { esaImage } from "@/lib/images";
@@ -74,9 +76,10 @@ const PAIRS: {
 ];
 
 export default async function GalleryPage() {
-  const [gallery, pairImages] = await Promise.all([
+  const [gallery, pairImages, built] = await Promise.all([
     getGallery(),
     getImagesByIds(PAIRS.flatMap((p) => [p.left[0], p.right[0]])),
+    getBuiltFeatured(),
   ]);
 
   // ESA sometimes lists the same rendition under two ids (e.g. the First Deep Field):
@@ -163,7 +166,27 @@ export default async function GalleryPage() {
         </section>
       )}
 
+      {built.length > 0 && (
+        <section id="built" className="mt-24 scroll-mt-28 border-t border-line pt-12">
+          <Reveal>
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <p className="eyebrow !text-gold">Built here · {built.length} pictures</p>
+                <h2 className="display mt-4 text-[clamp(1.8rem,3.4vw,3rem)]">Made on deepframe, from raw data.</h2>
+              </div>
+              <p className="max-w-md text-sm text-muted">
+                Not press images: we download Webb&apos;s calibrated science files, line the filters up, balance and
+                colour them, and clean the noise, automatically. Data: NASA, ESA, CSA, STScI. Each one is on the sky map
+                too.
+              </p>
+            </div>
+          </Reveal>
+          <BuiltStrip items={built} />
+        </section>
+      )}
+
       <section className="mt-28">
+        <p className="eyebrow mb-8">The official pictures · ESA/Webb</p>
         <GalleryGrid items={items} />
       </section>
     </div>

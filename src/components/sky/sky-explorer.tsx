@@ -9,6 +9,7 @@ import * as THREE from "three";
 import type { SkyNew, SkyPicture, SkyTile } from "@/lib/data";
 import { INSTRUMENTS, instrumentOf } from "@/lib/instruments";
 import { esaImage, frameUrl, mastFile, obsIdFromJpeg, tileUrl } from "@/lib/images";
+import { builtFile } from "@/lib/built-shared";
 import { bvToRgb, decToDms, galacticToRaDec, raDecToVec, raToHms, SKY_PRESETS, tileBinsAround, vecToRaDec } from "@/lib/sky-math";
 
 /* ───────────────────────── types ───────────────────────── */
@@ -326,6 +327,14 @@ const pictureFrag = /* glsl */ `
     // MAX blending: black sky in the picture never hides what is behind it, overlaps keep the brightest
     gl_FragColor = vec4(texture2D(uMap, vUv).rgb * feather * uFade, 1.0);
   }`;
+/** Official (ESA/Webb) pictures: drawn on top, hiding what lies under them; only the feathered edge blends. */
+const pictureTopFrag = /* glsl */ `
+  uniform sampler2D uMap; uniform float uFade; varying vec2 vUv;
+  void main() {
+    vec2 e = min(vUv, 1.0 - vUv);
+    float feather = smoothstep(0.0, 0.025, min(e.x, e.y));
+    gl_FragColor = vec4(texture2D(uMap, vUv).rgb, feather * uFade);
+  }`;
 const markerFrag = /* glsl */ `
   varying vec3 vColor; varying float vAlpha;
   void main() {
@@ -369,6 +378,18 @@ function fovFor(p: SkyPicture, aspect: number) {
   return Math.max(MIN_FOV, Math.max(h, w / aspect) * 1.15);
 }
 
+/** Is a direction on the sky inside a picture's quad? (gnomonic projection about the picture's centre) */
+function insidePicture(p: { centre: THREE.Vector3; corners: THREE.Vector3[] }, v: THREE.Vector3): boolean {
+  const c = p.centre;
+  if (v.dot(c) <= 0) return false;
+  const e1 = new THREE.Vector3(0, 1, 0).cross(c).normalize();
+  if (e1.lengthSq() < 0.5) e1.set(1, 0, 0);
+  const e2 = c.clone().cross(e1).normalize();
+  const proj = (w: THREE.Vector3): [number, number] => [w.dot(e1) / w.dot(c), w.dot(e2) / w.dot(c)];
+  const [x, y] = proj(v);
+  return pointInQuad(x, y, p.corners.map(proj));
+}
+
 function pointInQuad(x: number, y: number, q: [number, number][]) {
   let sign = 0;
   for (let i = 0; i < 4; i++) {
@@ -397,8 +418,9 @@ function pictureCorners(p: SkyPicture): { centre: THREE.Vector3; corners: THREE.
   return { centre, corners: [at(-1, -1), at(1, -1), at(1, 1), at(-1, 1)] };
 }
 
-/** A textured quad on the sky (corners: bottom-left, bottom-right, top-right, top-left), MAX-blended. */
-function quadMesh(corners: THREE.Vector3[]): THREE.Mesh {
+/** A textured quad on the sky (corners: bottom-left, bottom-right, top-right, top-left): MAX-blended (our tiles),
+ * or opaque on top of everything else (`top`: official ESA/Webb pictures). */
+function quadMesh(corners: THREE.Vector3[], top = false): THREE.Mesh {
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(corners.flatMap((c) => [c.x, c.y, c.z]), 3));
   g.setAttribute("uv", new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2));
@@ -407,30 +429,29 @@ function quadMesh(corners: THREE.Vector3[]): THREE.Mesh {
     g,
     new THREE.ShaderMaterial({
       vertexShader: pictureVert,
-      fragmentShader: pictureFrag,
+      fragmentShader: top ? pictureTopFrag : pictureFrag,
       uniforms: { uMap: { value: null }, uFade: { value: 0 } },
       side: THREE.DoubleSide,
       transparent: true,
       depthWrite: false,
       depthTest: false,
-      blending: THREE.CustomBlending,
-      blendEquation: THREE.MaxEquation,
+      ...(top ? { blending: THREE.NormalBlending } : { blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation }),
     }),
   );
   mesh.visible = false;
-  mesh.renderOrder = 5;
+  mesh.renderOrder = top ? 7 : 5;
   return mesh;
 }
 
 function buildPicture(p: SkyPicture): PictureSlot {
   const { centre, corners } = pictureCorners(p);
-  const mesh = quadMesh(corners);
+  const mesh = quadMesh(corners, true);
   const outline = new THREE.LineLoop(
     new THREE.BufferGeometry().setFromPoints(corners),
     new THREE.LineBasicMaterial({ color: "#f2c46d", transparent: true, opacity: 0.55, depthWrite: false }),
   );
   outline.visible = false;
-  outline.renderOrder = 6;
+  outline.renderOrder = 8;
   return { p, centre, corners, size: Math.max(p.w, p.h), mesh, outline, tex: "none", seen: 0 };
 }
 
@@ -458,7 +479,8 @@ type TileSlot = {
 function buildTile(t: SkyTile, pictures: PictureSlot[]): TileSlot {
   const corners = [0, 1, 2, 3].map((i) => new THREE.Vector3(...(raDecToVec(t.c[i * 2], t.c[i * 2 + 1]) as number[])));
   const centre = corners.reduce((s, c) => s.add(c), new THREE.Vector3()).normalize();
-  const covered = pictures.some((p) => p.centre.angleTo(centre) < 0.45 * Math.min(p.p.w, p.p.h) * (Math.PI / 180));
+  // hidden when its centre or a corner falls inside an official picture: that one is shown on top instead
+  const covered = pictures.some((p) => [centre, ...corners].some((v) => insidePicture(p, v)));
   return { t, centre, size: Math.sqrt(t.a), mesh: quadMesh(corners), tex: 0, covered, seen: 0 };
 }
 
@@ -493,6 +515,8 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
   /** A "What's new" item with no fixed cell (Solar System targets): marked where Webb pointed at the time. */
   const [pin, setPin] = useState<NewItem | null>(null);
   const pinRef = useRef<{ ra: number; dec: number } | null>(null);
+  /** ?mark=<g>&label=: a picture built here, arrived at from the gallery or the home page */
+  const [mark, setMark] = useState<{ g: string; label: string; ra: number; dec: number } | null>(null);
   const pinElRef = useRef<HTMLDivElement>(null);
   const newModeRef = useRef(0);
 
@@ -615,7 +639,8 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
         const busy = w === 192 ? previewsLoading : tilesLoading;
         busy.add(s);
         loader.load(
-          tileUrl(s.t.g, w),
+          // built on deepframe from the science data (Blob), else rendered live from MAST previews
+          s.t.u ? builtFile(s.t.u, w === 192 ? 256 : w === 768 ? 1024 : 2048) : tileUrl(s.t.g, w),
           (tex) => {
             busy.delete(s);
             if (disposed) return void tex.dispose();
@@ -907,7 +932,9 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
               top && bestPx > 160
                 ? `${top.p.title} · ${top.p.credit ?? "ESA/Webb"} · CC BY 4.0`
                 : tileTop && tileTop.px > 160
-                  ? `${(tileTop.s.t.t ?? tileTop.s.t.g).replace(/_/g, " ")} · colour made by deepframe from public Webb data (MAST)`
+                  ? tileTop.s.t.u
+                    ? `Built here · ${(tileTop.s.t.t ?? tileTop.s.t.g).replace(/_/g, " ")} · data NASA/ESA/CSA/STScI, colours and processing deepframe`
+                    : `${(tileTop.s.t.t ?? tileTop.s.t.g).replace(/_/g, " ")} · quick colour preview by deepframe from public Webb data (MAST)`
                   : "";
             if (credit.textContent !== text) credit.textContent = text;
           }
@@ -1274,7 +1301,14 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
       // ?pic=<gallery id> frames that colour picture (from a gallery page); ?ra=&dec=&fov= is the fallback
       const pic = q.get("pic") ? pictures.find((p) => p.id === q.get("pic")) : undefined;
       if (pic) framePicture(pic);
-      else if (q.has("ra") && Number.isFinite(ra) && Number.isFinite(dec)) focus(ra, dec, Number(q.get("fov")) || 4);
+      else if (q.has("ra") && Number.isFinite(ra) && Number.isFinite(dec)) {
+        const g = q.get("mark");
+        if (g && /^jw\d{5}-[a-z0-9]+_[a-z0-9]+_[a-z]+$/.test(g)) {
+          // a picture built here: fly straight to it (selecting the cell would zoom back out to the cell)
+          flyTo(ra, dec, Number(q.get("fov")) || 0.3);
+          setMark({ g, label: (q.get("label") ?? g).slice(0, 80), ra, dec });
+        } else focus(ra, dec, Number(q.get("fov")) || 4);
+      }
       else flyTo(140, -45, 95);
       // ?new opens "What's new" (optionally ?new=visit|1|7|30 picks the window)
       if (q.has("new")) {
@@ -1434,8 +1468,8 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
     if (window.matchMedia("(max-width: 767px)").matches) setNewOpen(false);
   };
   useEffect(() => {
-    pinRef.current = pin && pin.ra != null && pin.dec != null ? { ra: pin.ra, dec: pin.dec } : null;
-  }, [pin]);
+    pinRef.current = pin && pin.ra != null && pin.dec != null ? { ra: pin.ra, dec: pin.dec } : mark ? { ra: mark.ra, dec: mark.dec } : null;
+  }, [pin, mark]);
   const windowPhrase =
     activeWindow === "visit"
       ? lastVisit != null
@@ -1541,6 +1575,35 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
         <span className="block h-14 w-14 animate-ping rounded-full border-2 border-gold/80" />
         <span className="absolute inset-0 m-auto block h-3 w-3 rounded-full bg-gold shadow-[0_0_12px_#f2c46d]" />
       </div>
+      {mark && !pin && (
+        <div className="glass absolute bottom-[124px] left-1/2 z-10 w-[min(420px,calc(100%-2.5rem))] -translate-x-1/2 rounded-xl p-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="eyebrow !text-gold">Built here</p>
+              <p className="mt-1.5 text-sm leading-snug">{mark.label}</p>
+              <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                This colour picture was assembled on deepframe from Webb&apos;s raw science data. Zoom in on the marker
+                to see it in place among the rest of Webb&apos;s observations.
+              </p>
+            </div>
+            <button
+              onClick={() => setMark(null)}
+              className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line hover:border-fg"
+              aria-label="Close"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2 text-xs">
+            <button onClick={() => flyTo(mark.ra, mark.dec, 0.3)} className="rounded-full border border-line px-3 py-1.5 hover:border-fg">
+              Centre on it
+            </button>
+            <a href={`/gallery/built/${mark.g}`} className="inline-flex items-center gap-1 rounded-full bg-fg px-3 py-1.5 text-ink hover:bg-gold">
+              Back to the picture <ArrowUpRight className="h-3.5 w-3.5" />
+            </a>
+          </div>
+        </div>
+      )}
       {pin && (
         <div className="glass absolute bottom-[124px] left-1/2 z-10 w-[min(440px,calc(100%-2.5rem))] -translate-x-1/2 rounded-xl p-4">
           <div className="flex items-start justify-between gap-3">
@@ -1667,7 +1730,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
             {(
               [
                 ["pictures", "Webb colour pictures (ESA/Webb)"],
-                ["tiles", "Raw Webb data in colour (made here, zoom in)"],
+                ["tiles", "Built here from Webb's raw data (zoom in)"],
                 ["milkyway", "Milky Way (galactic disc model)"],
                 ["stars", "Naked-eye stars (Hipparcos)"],
                 ["constellations", "Constellations"],

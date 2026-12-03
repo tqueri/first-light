@@ -34,6 +34,31 @@ model ImageWcs {
   @@map("image_wcs")
 }
 
+/// A colour picture of one observation built by deepframe from Webb's calibrated science data (scripts/wow):
+/// one per observation key (jw05324-o030_t031_nircam), covering exactly the reference product's array so the
+/// sky map places it with that product's image_wcs corners. Files live on Vercel Blob at <url>/<256|1024|2048>.webp.
+model BuiltImage {
+  g             String   @id
+  /// ok | rejected (nothing to look at: only noise, no data) | hidden (engineering pointing)
+  status        String
+  reason        String?
+  version       Int      @default(1)
+  url           String?
+  width         Int?
+  height        Int?
+  filters       String[] @default([])
+  /// quality measures from the build (sources, fill, valid, ...)
+  score         Json?
+  /// shown on the home page and in the gallery
+  featured      Boolean  @default(false)
+  /// plain-English explanation written by an AI model (featured pictures only)
+  caption       String?
+  caption_model String?
+  built_at      DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("built_images")
+}
+
 /// One-sentence plain-English description of an observing programme, written by an AI model from its
 /// title, targets and object types (src/lib/captions.ts). Shown labelled as AI-written.
 model ProgramNote {

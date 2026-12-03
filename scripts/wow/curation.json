@@ -1,0 +1,37 @@
+{
+  "include": [
+    "jw02733-o001_t001_nircam",
+    "jw02727-o002_t062_nircam",
+    "jw02732-o001_t001_nircam",
+    "jw02731-o001_t017_nircam",
+    "jw02739-o001_t001_nircam",
+    "jw02736-o001_t001_nircam",
+    "jw02731-o002_t017_miri",
+    "jw02107-o039_t018_miri",
+    "jw02107-o040_t018_nircam",
+    "jw02733-o002_t001_miri",
+    "jw02727-o007_t062_miri",
+    "jw08527-o021_t003_nircam"
+  ],
+  "exclude": [
+    "jw03696-o007_t004_miri",
+    "jw01305-o001_t001_nircam",
+    "jw09546-o002_t001_nircam",
+    "jw05637-o005_t001_nircam",
+    "jw04290-o115_t008_nircam",
+    "jw01644-o004_t004_nircam",
+    "jw01727-o015_t057_nircam",
+    "jw06353-o001_t001_miri",
+    "jw04244-o002_t002_miri",
+    "jw09262-o009_t001_miri",
+    "jw06809-o002_t001_miri",
+    "jw02235-o002_t001_nircam",
+    "jw10678-o083_t083_nircam",
+    "jw02473-o057_t006_nircam",
+    "jw07763-o034_t034_niriss",
+    "jw03055-o013_t013_niriss",
+    "jw06151-o002_t001_miri",
+    "jw02235-o003_t001_nircam",
+    "jw02235-o005_t001_nircam"
+  ]
+}

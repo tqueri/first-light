@@ -8,6 +8,7 @@
  */
 import Anthropic from "@anthropic-ai/sdk";
 import type { PrismaClient } from "@/generated/prisma/client";
+import { builtColours, builtFile, getBuiltNeedingCaption, type BuiltImage } from "./built";
 import { sql } from "./db";
 import { kindOf } from "./kinds";
 
@@ -58,6 +59,92 @@ function prompt(c: Candidate): string {
 function tidy(text: string): string | null {
   const s = text.replace(/\s+/g, " ").replace(/^["'“”]+|["'“”]+$/g, "").trim();
   return s.length >= 20 && s.length <= 320 && !/[#*`]/.test(s) ? s : null;
+}
+
+const BUILT_SYSTEM = `You write short explanations for deepframe, a website where astronomy enthusiasts (not scientists) explore data from the James Webb Space Telescope.
+
+You are shown a colour picture that deepframe assembled automatically from Webb's public science data. It is NOT an official NASA, ESA or STScI image. You also get the facts the archive gives about the observation.
+
+Write 2 or 3 sentences, at most 75 words: what the object or field is, what can be seen in this picture, and what the colours mean (each filter is a slice of infrared light; the shortest wavelength is shown blue and the longest orange).
+
+Rules:
+- Describe only what is visible in the picture, the facts given, and well-established general knowledge about a named object. Do not invent measurements, distances, discoveries or results.
+- Never call it an official, famous or press image, and do not credit it to anyone.
+- If the target name is only a catalogue code or a field label, describe the kind of object or field instead of guessing what it is.
+- Plain English; explain any technical term in a few words. No markdown, no quotation marks, no programme numbers, no people's names.
+
+Reply with the explanation only.`;
+
+function builtFacts(b: BuiltImage): string {
+  const colours = builtColours(b.filters);
+  const names = ["blue", "cyan", "green", "yellow", "orange"];
+  const shown = colours.map((c, i) => {
+    const hue = colours.length === 1 ? "a pale tint" : colours.length === 2 ? (i ? "orange" : "blue") : i === colours.length - 1 ? "orange" : i === 0 ? "blue" : names[Math.round((i / (colours.length - 1)) * 4)];
+    return `${c.filter} (${c.um.toFixed(2)} μm) shown ${hue}`;
+  });
+  return [
+    `Target name (archive): ${(b.target ?? "unnamed").replace(/_/g, " ")}`,
+    `Object type (archive): ${b.kind ?? "(none listed)"}`,
+    `Camera: ${b.instrument}`,
+    `Filters: ${shown.join("; ")}`,
+    `Field of view: about ${(b.size * 60).toFixed(1)} arcminutes across`,
+    `Programme title: ${b.programme.title ?? "(none)"}`,
+    b.programme.note ? `Programme in plain English: ${b.programme.note}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+/** 2–3 sentence explanations of featured built pictures (src/lib/built.ts), written from the picture itself. */
+export async function writeBuiltCaptions(
+  db: PrismaClient,
+  { max = 12, log = () => {} }: { max?: number; log?: (s: string) => void } = {},
+): Promise<{ written: number; skipped: number; errors?: string[] } | null> {
+  if (!process.env.ANTHROPIC_API_KEY) return null;
+  const todo = await getBuiltNeedingCaption(max);
+  if (!todo.length) return { written: 0, skipped: 0 };
+  const client = new Anthropic();
+  let written = 0;
+  let skipped = 0;
+  const errors: string[] = [];
+  for (const b of todo) {
+    try {
+      const res = await client.beta.messages.create({
+        model: MODEL,
+        max_tokens: 2000,
+        output_config: { effort: "low" },
+        betas: ["server-side-fallback-2026-07-01"],
+        fallbacks: "default",
+        system: BUILT_SYSTEM,
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "image", source: { type: "url", url: builtFile(b.url, 1024) } },
+              { type: "text", text: builtFacts(b) },
+            ],
+          },
+        ],
+      });
+      const text = res.content.map((c) => (c.type === "text" ? c.text : "")).join("");
+      const s = text.replace(/\s+/g, " ").replace(/^["'“”]+|["'“”]+$/g, "").trim();
+      if (res.stop_reason === "refusal" || s.length < 40 || s.length > 700 || /[#*`]/.test(s)) {
+        skipped++;
+        if (errors.length < 3) errors.push(`built ${b.g}: unusable reply (stop ${res.stop_reason})`);
+        continue;
+      }
+      await db.builtImage.update({ where: { g: b.g }, data: { caption: s, caption_model: res.model } });
+      written++;
+    } catch (e) {
+      skipped++;
+      const msg = e instanceof Anthropic.APIError ? `API error ${e.status}: ${e.message}` : (e as Error).message;
+      log(`built caption ${b.g}: ${msg}`);
+      if (errors.length < 3) errors.push(`built ${b.g}: ${msg}`.slice(0, 300));
+      // the key, the request or the rate limit: every other call would fail the same way
+      if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError || e instanceof Anthropic.BadRequestError || e instanceof Anthropic.NotFoundError || e instanceof Anthropic.RateLimitError) break;
+    }
+  }
+  return errors.length ? { written, skipped, errors } : { written, skipped };
 }
 
 export async function writeCaptions(

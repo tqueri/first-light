@@ -19,7 +19,11 @@
     "ingest:avm": "tsx scripts/with-db.mts tsx scripts/ingest-avm.mts",
     "ingest:placements": "tsx scripts/with-db.mts tsx scripts/ingest-placements.mts",
     "ingest": "pnpm ingest:gallery && pnpm ingest:avm && pnpm ingest:exo && pnpm ingest:mast",
-    "lab:build": "tsx scripts/with-db.mts tsx scripts/build-lab.mts"
+    "lab:build": "tsx scripts/with-db.mts tsx scripts/build-lab.mts",
+    "wow:jobs": "tsx scripts/wow/jobs.mts",
+    "wow:build": ".venv/Scripts/python -u -I scripts/wow/wow.py",
+    "wow:upload": "tsx scripts/wow/upload.mts",
+    "wow:feature": "tsx scripts/wow/feature.mts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.16.0",
@@ -43,6 +47,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@types/three": "^0.187.0",
+    "@vercel/blob": "^2.9.0",
     "@vercel/config": "^0.15.0",
     "embedded-postgres": "18.7.0-beta.19",
     "eslint": "^9",

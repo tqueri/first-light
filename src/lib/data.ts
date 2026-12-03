@@ -277,7 +277,7 @@ function wcsCentre(w: Wcs): [number, number] {
 }
 
 /** Gallery images that can be placed on the sky: Webb pictures (not Hubble-only), no annotated versions. */
-async function getSkyPictures(): Promise<SkyPicture[]> {
+export async function getSkyPictures(): Promise<SkyPicture[]> {
   const rows = await sql<{
     id: string; title: string; credit: string | null; ra_deg: number; dec_deg: number; fov: string; orientation: string;
     width: number | null; height: number | null; wcs: Partial<Wcs> | null;
@@ -436,15 +436,17 @@ export type SkyTile = {
   a: number;
   /** products (filters) in the observation */
   n: number;
+  /** built on deepframe from the science data (src/lib/built.ts): Blob folder of <256|1024|2048>.webp */
+  u?: string;
 };
 
 /** Placed observations whose reference image is centred in one bin of the fixed tile grid (sky-math tileBin). */
 export async function getTiles(decBin: number, raBin: number): Promise<SkyTile[]> {
   "use cache";
   cacheLife("hours");
-  cacheTag("mast");
+  cacheTag("mast", "built");
   const lo = decBin - 90;
-  const rows = await sql<{ g: string; t: string | null; corners: number[]; ra: number; dec: number; area: number; n: number }>(
+  const rows = await sql<{ g: string; t: string | null; corners: number[]; ra: number; dec: number; area: number; n: number; u: string | null }>(
     `with t as (
        select ${OBS_GROUP_SQL("p.obs_id")} as g, p.target_name, w.corners, w.ra, w.dec, w.area,
               row_number() over (partition by ${OBS_GROUP_SQL("p.obs_id")} order by ${TILE_REF_ORDER}) as rk,
@@ -452,13 +454,16 @@ export async function getTiles(decBin: number, raBin: number): Promise<SkyTile[]
        from products p join image_wcs w on w.obs_id = p.obs_id and w.status = 'ok'
        where p.product_type = 'image' and p.jpeg_url is not null and w.dec >= $1 - 1 and w.dec < $1 + 2
      )
-     select g, target_name as t, corners, ra, dec, area, n from t where rk = 1 and dec >= $1 and dec < $1 + 1`,
+     -- built pictures replace the live render; empty frames (only noise) and engineering pointings are left out
+     select t.g, t.target_name as t, t.corners, t.ra, t.dec, t.area, t.n, b.url as u
+     from t left join built_images b on b.g = t.g
+     where t.rk = 1 and t.dec >= $1 and t.dec < $1 + 1 and coalesce(b.status, 'ok') = 'ok'`,
     [lo],
   );
   const r6 = (v: number) => Math.round(v * 1e6) / 1e6;
   return rows
     .filter((r) => tileBin(r.ra, r.dec)[1] === raBin)
-    .map((r) => ({ g: r.g, t: r.t, c: r.corners.map(r6), a: r.area, n: r.n }));
+    .map((r) => ({ g: r.g, t: r.t, c: r.corners.map(r6), a: r.area, n: r.n, ...(r.u ? { u: r.u } : {}) }));
 }
 
 export type CellDetail = {

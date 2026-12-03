@@ -39,7 +39,11 @@ export function SiteFooter() {
               (Mikulski Archive for Space Telescopes, STScI).
             </li>
             <li>
-              Colour images and captions:{" "}
+              Pictures marked “Built here”: assembled on deepframe from NASA, ESA, CSA and STScI science data (MAST);
+              colours and processing by deepframe, not official images.
+            </li>
+            <li>
+              Official colour images and captions:{" "}
               <a className="text-fg-2 link-underline" href="https://esawebb.org" target="_blank" rel="noreferrer">
                 ESA/Webb
               </a>

@@ -6,6 +6,8 @@ import { MirrorLogo } from "@/components/mirror-logo";
 import { CountUp, Reveal } from "@/components/reveal";
 import { Starfield } from "@/components/starfield";
 import { AGE_NOW_GYR, OBSERVABLE_RADIUS_GLY, lookbackGyr, RECORD_GALAXIES } from "@/lib/cosmology";
+import { BuiltStrip } from "@/components/built/built-strip";
+import { getBuiltFeatured } from "@/lib/built";
 import { getLatestImages, getStats, instrumentOf } from "@/lib/data";
 import { getCoverageFinding, getSecrecyFinding, getSunFinding } from "@/lib/findings";
 import { esaImage, frameUrl, mastFile, obsGroup } from "@/lib/images";
@@ -25,12 +27,13 @@ const CARD_IMAGES: Record<string, { src: string; position?: string; raw?: boolea
 };
 
 export default async function Home() {
-  const [stats, latest, sun, secrecy, coverage] = await Promise.all([
+  const [stats, latest, sun, secrecy, coverage, built] = await Promise.all([
     getStats(),
     getLatestImages(10),
     getSunFinding(),
     getSecrecyFinding(),
     getCoverageFinding(),
+    getBuiltFeatured(),
   ]);
   const record = RECORD_GALAXIES[0];
   const lookback = lookbackGyr(record.z);
@@ -221,6 +224,29 @@ export default async function Home() {
           </div>
         </div>
       </section>
+
+      {/* ───────────── BUILT HERE ───────────── */}
+      {built.length > 0 && (
+        <section className="relative border-t border-line">
+          <div className="mx-auto max-w-[1600px] px-5 py-28 md:px-8">
+            <div className="flex flex-wrap items-end justify-between gap-6">
+              <Reveal>
+                <p className="eyebrow !text-gold">Built here</p>
+                <h2 className="display mt-5 text-[clamp(2rem,3.6vw,3.4rem)]">Pictures made on deepframe.</h2>
+                <p className="mt-4 max-w-xl text-[15px] text-muted">
+                  Assembled from Webb&apos;s raw science data, the way image specialists do it: filters lined up on the
+                  sky, colours by wavelength, faint detail lifted, noise cleaned. Many of these observations never had a
+                  colour picture before. Tap Sky to see where each one is.
+                </p>
+              </Reveal>
+              <Link href="/gallery#built" className="link-underline font-mono text-xs tracking-[0.2em] text-fg-2 uppercase">
+                All of them →
+              </Link>
+            </div>
+            <BuiltStrip items={built.slice(0, 16)} />
+          </div>
+        </section>
+      )}
 
       {/* ───────────── FINDINGS TEASER ───────────── */}
       <section className="relative border-t border-line">
