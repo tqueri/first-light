@@ -40,7 +40,8 @@ PARAMS = {
     "pc": (0.0, 1.0, False),
     "sat": (0.8, 2.4, False),
     "white": (0.0, 0.35, False),
-    "local": (0.0, 0.9, False),
+    "local": (0.0, 1.5, False),
+    "local_r": (4.0, 40.0, True),
     "sharp": (0.0, 2.5, False),
     "floor": (0.0, 0.06, False),
     "gamma": (0.6, 1.8, False),
@@ -196,9 +197,9 @@ def stats(img: np.ndarray, M: np.ndarray) -> dict:
 def loss(ours: dict, ref: dict) -> float:
     M = ref["M"]
     return float(
-        np.abs(ours["pct"] - ref["pct"]).mean()
+        1.5 * np.abs(ours["pct"] - ref["pct"]).mean()
         + 0.5 * abs(ours["C"] - ref["C"])
-        + 30 * np.abs(ours["hist"] - ref["hist"]).sum()
+        + 12 * min(1.0, ref["C"] / 12) * np.abs(ours["hist"] - ref["hist"]).sum()  # hue mix matters where there is colour
         + 10 * np.abs(np.log(ours["bands"] / ref["bands"])).sum()
         + 0.5 * np.linalg.norm(ours["blur"] - ref["blur"], axis=-1)[M].mean()
     )
@@ -230,6 +231,7 @@ def _score(args: tuple[int, dict]) -> float:
 
 
 def main() -> None:
+    global _REFS
     ap = argparse.ArgumentParser()
     ap.add_argument("--refs", type=int, default=40, help="calibration pairs per class")
     ap.add_argument("--gens", type=int, default=18)
@@ -263,8 +265,9 @@ def main() -> None:
 
     # load once to classify and drop pairs that don't overlap enough
     _init(metas, a.size)
+    all_refs = list(_REFS)
     by_g = {m["g"]: m for m in metas}
-    by_cls: dict[str, list[dict]] = {"filled": [], "sparse": []}
+    by_cls: dict[str, list[dict]] = {"nebula": [], "mixed": [], "sparse": []}
     for r in _REFS:
         by_cls[r["cls"]].append(by_g[r["g"]])
     for c in by_cls:
@@ -275,11 +278,16 @@ def main() -> None:
     for cls, metas_c in by_cls.items():
         if len(metas_c) < 3:
             continue
-        with ProcessPoolExecutor(max_workers=a.workers, initializer=_init, initargs=(metas_c, a.size)) as ex:
-            nref = len(metas_c)
+        nref = len(metas_c)
+        single = a.workers <= 1  # one process: reuse the pairs already loaded (half the memory)
+        if single:
+            keep = {m["g"] for m in metas_c}
+            _REFS = [r for r in all_refs if r["g"] in keep]
+        with ProcessPoolExecutor(max_workers=max(1, a.workers), initializer=_init, initargs=([] if single else metas_c, a.size)) as ex:
 
             def f(look: dict) -> float:
-                return float(np.mean(list(ex.map(_score, [(i, look) for i in range(nref)]))))
+                args = [(i, look) for i in range(nref)]
+                return float(np.mean([_score(x) for x in args] if single else list(ex.map(_score, args))))
 
             base = dict(wow.LOOKS[cls])
             x0 = from_params(base)
