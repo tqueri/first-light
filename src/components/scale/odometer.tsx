@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createJourney } from "@/lib/scale-journey";
 
 const C_KM_S = 299_792.458;
 const AU = 149_597_870.7;
@@ -46,9 +47,8 @@ const TICKS: [number, string][] = [
 ];
 
 /**
- * Fixed HUD that reads `data-logkm` from every `[data-stop]` element and
- * interpolates (in log space) between the two stops around the viewport
- * centre, so the distance counts up continuously while scrolling.
+ * Fixed HUD: the distance counts up continuously while scrolling, interpolated (in log space) between the two
+ * stops around the viewport centre. The scroll reading is shared with the 3D backdrop (lib/scale-journey).
  */
 export function Odometer() {
   const distRef = useRef<HTMLSpanElement>(null);
@@ -56,53 +56,51 @@ export function Odometer() {
   const timeRef = useRef<HTMLSpanElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
+  /** the stops' text and pictures can be put away, to travel through the scene alone */
+  const [cards, setCards] = useState(true);
 
   useEffect(() => {
-    const stops = Array.from(document.querySelectorAll<HTMLElement>("[data-stop]"));
     const journey = document.querySelector<HTMLElement>("[data-journey]");
-    if (!stops.length || !journey) return;
+    if (journey) journey.dataset.cards = cards ? "on" : "off";
+    window.dispatchEvent(new Event("scroll")); // let the scene re-centre
+  }, [cards]);
+
+  useEffect(() => {
+    const journey = createJourney();
+    journey.measure();
+    if (!journey.count()) return;
 
     let raf = 0;
     const update = () => {
       raf = 0;
-      const mid = window.innerHeight * 0.5;
-      const centers = stops.map((el) => {
-        const r = el.getBoundingClientRect();
-        return { c: r.top + r.height * 0.35, v: Number(el.dataset.logkm) };
-      });
-      let logkm = centers[0].v;
-      if (mid >= centers[centers.length - 1].c) logkm = centers[centers.length - 1].v;
-      else {
-        for (let i = 0; i < centers.length - 1; i++) {
-          const a = centers[i];
-          const b = centers[i + 1];
-          if (mid >= a.c && mid < b.c) {
-            const t = (mid - a.c) / (b.c - a.c);
-            const e = t * t * (3 - 2 * t);
-            logkm = a.v + (b.v - a.v) * e;
-            break;
-          }
-        }
-      }
-      const km = Math.pow(10, logkm);
+      const j = journey.read();
+      if (!j) return;
+      journey.apply();
+      const km = Math.pow(10, j.logkm);
       const [d, u] = fmtDistance(km);
       if (distRef.current) distRef.current.textContent = d;
       if (unitRef.current) unitRef.current.textContent = u;
       if (timeRef.current) timeRef.current.textContent = fmtLightTime(km);
-      if (barRef.current) barRef.current.style.width = `${((logkm - LOG_MIN) / (LOG_MAX - LOG_MIN)) * 100}%`;
-
-      const jr = journey.getBoundingClientRect();
-      setVisible(jr.top < window.innerHeight * 0.6 && jr.bottom > window.innerHeight * 0.4);
+      if (barRef.current) barRef.current.style.width = `${((j.logkm - LOG_MIN) / (LOG_MAX - LOG_MIN)) * 100}%`;
+      setVisible(j.inView);
     };
     const onScroll = () => {
       if (!raf) raf = requestAnimationFrame(update);
     };
+    const onResize = () => {
+      journey.measure();
+      onScroll();
+    };
     update();
     window.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("resize", onScroll);
+    window.addEventListener("resize", onResize);
+    // the page grows as fonts and pictures arrive: measure again when it does
+    const ro = new ResizeObserver(onResize);
+    ro.observe(document.body);
     return () => {
       window.removeEventListener("scroll", onScroll);
-      window.removeEventListener("resize", onScroll);
+      window.removeEventListener("resize", onResize);
+      ro.disconnect();
       cancelAnimationFrame(raf);
     };
   }, []);
@@ -110,16 +108,28 @@ export function Odometer() {
   return (
     <div
       className={
-        "pointer-events-none fixed inset-x-0 bottom-3 z-40 flex justify-center px-3 transition-all duration-700 md:inset-x-auto md:bottom-6 md:right-6 md:px-0 " +
+        "pointer-events-none fixed inset-x-0 bottom-3 z-40 flex flex-col items-center gap-2 px-3 transition-all duration-700 md:inset-x-auto md:bottom-6 md:right-6 md:flex-row md:items-end md:gap-3 md:px-0 " +
         (visible ? "translate-y-0 opacity-100" : "translate-y-6 opacity-0")
       }
-      aria-hidden
     >
-      <div className="w-full max-w-md rounded-2xl border border-line-2 bg-ink/85 px-5 py-4 shadow-[0_20px_60px_rgba(0,0,0,0.6)] backdrop-blur-xl md:w-[420px]">
-        <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-2">
+      <button
+        type="button"
+        onClick={() => setCards((c) => !c)}
+        aria-pressed={!cards}
+        tabIndex={visible ? 0 : -1}
+        className={
+          "rounded-full border border-line-2 bg-ink/85 px-4 py-2 font-mono text-[9.5px] tracking-[0.2em] uppercase backdrop-blur-xl transition hover:border-fg hover:text-fg " +
+          (visible ? "pointer-events-auto " : "") +
+          (cards ? "text-muted" : "text-gold")
+        }
+      >
+        {cards ? "Hide text" : "Show text"}
+      </button>
+      <div aria-hidden className="w-full max-w-md rounded-2xl border border-line-2 bg-ink/85 px-5 py-4 shadow-[0_20px_60px_rgba(0,0,0,0.6)] backdrop-blur-xl md:w-[470px] md:max-w-none">
+        <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2 md:flex-nowrap">
           <div>
-            <p className="eyebrow !text-[9px]">Distance travelled by the light</p>
-            <p className="mt-1 flex items-baseline gap-2">
+            <p className="eyebrow whitespace-nowrap !text-[9px]">Distance light has travelled</p>
+            <p className="mt-1 flex items-baseline gap-2 whitespace-nowrap">
               <span ref={distRef} className="font-mono text-2xl tabular-nums">
                 6,371
               </span>
@@ -129,8 +139,8 @@ export function Odometer() {
             </p>
           </div>
           <div className="text-right">
-            <p className="eyebrow !text-[9px]">Light-travel time</p>
-            <p className="mt-1 font-mono text-base tabular-nums text-gold">
+            <p className="eyebrow whitespace-nowrap !text-[9px]">Light-travel time</p>
+            <p className="mt-1 whitespace-nowrap font-mono text-base tabular-nums text-gold md:text-sm md:leading-7">
               <span ref={timeRef}>0.02 s</span>
             </p>
           </div>
@@ -149,7 +159,7 @@ export function Odometer() {
             </div>
           ))}
         </div>
-        <p className="mt-3 font-mono text-[8.5px] tracking-[0.18em] text-dim uppercase">Logarithmic scale · from 10⁴ km to the edge of the observable universe</p>
+        <p className="mt-3 font-mono text-[8.5px] tracking-[0.18em] text-dim uppercase md:hidden">Logarithmic scale · from 10⁴ km to the edge of the observable universe</p>
       </div>
     </div>
   );

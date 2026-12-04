@@ -42,7 +42,6 @@ export const STOPS: Stop[] = [
     name: "Earth",
     where: "Origin",
     km: 6_371,
-    glyph: "0",
     body: [
       "Every image on this site was downlinked to the antennas of NASA's Deep Space Network, at about 57 gigabytes of science data a day. We begin at the surface, 6,371 km from Earth's centre.",
     ],

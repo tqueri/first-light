@@ -69,6 +69,71 @@ body {
   color: #fff;
 }
 
+/* A page with a full-screen scene behind it (/scale): the scene sits between the root background and the page. */
+html:has([data-scale-backdrop]) body {
+  background: transparent;
+}
+/* no film grain over a real sky: it reads as false stars */
+html:has([data-scale-backdrop]) .grain::after {
+  display: none;
+}
+
+/*
+ * /scale is a path with pins. Where the screen can hold a whole stop (the script sets data-pins), each stop is
+ * pinned for 120 screen-heights of scrolling: it is shown for the first third and the rest is open view. Without
+ * the script, or on a small screen, stops scroll by one after another with open view between them.
+ */
+.scale-stop {
+  padding-bottom: 70svh;
+}
+.scale-pin {
+  min-height: 60svh;
+}
+[data-journey][data-pins="on"] .scale-stop {
+  height: 220svh;
+  padding-bottom: 0;
+}
+[data-journey][data-pins="on"] .scale-stop + .scale-stop {
+  margin-top: -100svh;
+}
+[data-journey][data-pins="on"] .scale-pin {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  /* clear of the navigation above and the distance counter below */
+  padding-block: 5.5rem 11.5rem;
+  will-change: opacity, transform;
+}
+[data-journey][data-pins="on"] .scale-picture {
+  max-height: calc(100svh - 20.5rem);
+}
+/* where the scene is the picture, its column keeps its width (the scene aims at it) but adds no height */
+[data-journey][data-pins="on"] .scale-open {
+  aspect-ratio: auto;
+  height: 1px;
+}
+/* a pool of shade behind a stop's text, so it reads over whatever the scene is showing */
+.scale-text {
+  position: relative;
+  isolation: isolate;
+}
+.scale-text::before {
+  content: "";
+  position: absolute;
+  inset: -18% -22%;
+  z-index: -1;
+  background: radial-gradient(closest-side, rgb(3 4 7 / 0.82), rgb(3 4 7 / 0.6) 55%, transparent);
+  pointer-events: none;
+}
+/* the reader asked for the scene alone */
+[data-journey][data-cards="off"] .scale-pin {
+  opacity: 0 !important;
+  visibility: hidden !important;
+}
+[data-journey] .scale-pin {
+  transition: none;
+}
+
 /* Film-grain overlay: gives flat blacks a photographic depth. */
 .grain::after {
   content: "";
