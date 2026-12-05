@@ -7,11 +7,15 @@ For each job from scripts/wow/jobs.mts this does what the people who make Webb's
      average it down to screen size while it streams,
   2. put every filter on the reference product's pixel grid using the files' own sky coordinates (WCS), so the
      layers line up exactly and the sky map can place the picture with the corners it already has,
-  3. subtract each filter's sky background and balance the filters on their bright structures,
+  3. subtract each filter's sky background and its readout stripes, and balance the filters on their bright
+     structures. Where the frame has empty sky, that sky is found once on all filters together and flattened
+     with a fine mesh (this removes the steps between detectors and exposures); the body of a nebula or galaxy
+     keeps the one sky level of the frame, so none of its glow is subtracted,
   4. fill the narrow detector gaps of one filter from its neighbours (keeps colour, avoids coloured seams),
   5. colour by wavelength (shortest blue -> longest red, chromatic order), white stays white,
   6. one arcsinh stretch on the combined brightness that keeps the colour of bright cores (Lupton et al.),
-  7. noise reduction where the signal is faint (luminance and, more strongly, colour noise),
+  7. noise reduction where the signal is faint: light that does not stand clear of the noise pixel by pixel is
+     taken at a coarser scale before the stretch, empty sky is set dark, colour noise is smoothed more strongly,
   8. score the result and reject what is only noise,
   9. for the pictures that are kept and whose data is finer than that working grid: read the filters again close to
      Webb's own pixels and put their small-scale detail back (refine): the look stays the calibrated one, the
@@ -121,16 +125,23 @@ _grade_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grade.js
 GRADE = json.load(open(_grade_file, encoding="utf-8")) if os.path.exists(_grade_file) else None
 
 
-def apply_grade(out: np.ndarray, V: np.ndarray, amount: float, k: int = 7) -> np.ndarray:
+def apply_grade(out: np.ndarray, V: np.ndarray, amount: float, k: int = 7, sky: np.ndarray | None = None, dark: float = 0.0) -> np.ndarray:
     """Grade toward the official pictures whose (our) statistics are closest to this picture's: remap brightness
-    (L*) to their distribution and colour strength to theirs at each brightness. Hues and structure stay ours."""
+    (L*) to their distribution and colour strength to theirs at each brightness. Hues and structure stay ours.
+    `sky`: the pixels of empty sky, when the frame has some. The official pictures are mostly filled with their
+    nebula: a frame that is partly sky is compared with them on what is not sky, and since their darkest tones
+    are brighter than an empty sky, the sky's level is then brought back down to where it was (by `dark`, 0..1),
+    fading out over the tones above it. One curve for the whole picture: no shape is cut out of it."""
     if not GRADE or amount <= 0 or V.sum() < 1000:
         return out
     qs, bands = np.array(GRADE["qs"]), np.array(GRADE["lbands"])
     centres = (bands[:-1] + bands[1:]) / 2
     lab = rgb2lab(np.clip(np.moveaxis(out, 0, -1), 0, 1))
     L, A, Bb = lab[..., 0], lab[..., 1], lab[..., 2]
-    Lv, Cv = L[V], np.hypot(A, Bb)[V]
+    S = V if sky is None else V & ~sky
+    if S.sum() < 1000:
+        return out
+    Lv, Cv = L[S], np.hypot(A, Bb)[S]
     oq = np.percentile(Lv, qs)
     oc = np.array([Cv[(Lv >= bands[i]) & (Lv < bands[i + 1])].mean() if ((Lv >= bands[i]) & (Lv < bands[i + 1])).sum() >= 30 else np.nan for i in range(len(centres))])
     ok = np.isfinite(oc)
@@ -146,22 +157,70 @@ def apply_grade(out: np.ndarray, V: np.ndarray, amount: float, k: int = 7) -> np
     src = np.maximum.accumulate(oq) + np.arange(len(oq)) * 1e-4
     Ln = np.interp(L, src, np.maximum.accumulate(tq))
     f = np.clip(np.interp(Ln, centres, tc) / np.maximum(np.interp(L, centres, oc), 0.5), 0.5, 3.0)
-    lab2 = np.stack([L + amount * (Ln - L), A * (1 + amount * (f - 1)), Bb * (1 + amount * (f - 1))], axis=-1)
+    Lg = L + amount * (Ln - L)
+    if sky is not None and dark > 0 and (V & sky).sum() > 500:
+        s0 = float(np.percentile(L[V & sky], 90))  # the top of the sky's own tones, before and after the grade
+        s1 = s0 + amount * (float(np.interp(s0, src, np.maximum.accumulate(tq))) - s0)
+        if s1 > s0:
+            Lg = np.maximum(Lg - dark * (s1 - s0) * (1 - smoothstep(Lg, s1, s1 + 40.0)), 0)  # L* runs 0..100
+    lab2 = np.stack([Lg, A * (1 + amount * (f - 1)), Bb * (1 + amount * (f - 1))], axis=-1)
     graded = np.moveaxis(lab2rgb(lab2), -1, 0).astype(np.float32)
     return np.where(V[None], np.clip(graded, 0, 1), out)
+
+
+def deep_luminance(N: dict) -> tuple[np.ndarray, float]:
+    """All filters averaged by inverse variance, and its noise."""
+    nsig, norm, V = N["nsig"], N["norm"], N["V"]
+    wts = np.array([1 / max(s, 1e-12) ** 2 for s in nsig])
+    Lw = sum(w * np.where(V, x, 0) for w, x in zip(wts / wts.sum(), norm))
+    return Lw, noise_sigma(np.where(V, Lw, np.nan)) or 1.0
 
 
 def frame_class(N: dict) -> str:
     """'nebula' when the frame has bright large-scale structure (glowing gas, a big galaxy), else 'sparse'.
     Measured on a heavily smoothed image in noise units: detector stripes, leftover background and correlated
     noise stay below ~20σ there, real nebulae reach 30σ and more (checked on a random sample)."""
-    nsig, norm, V = N["nsig"], N["norm"], N["V"]
-    wts = np.array([1 / max(s, 1e-12) ** 2 for s in nsig])
-    Lw = sum(w * np.where(V, x, 0) for w, x in zip(wts / wts.sum(), norm))
-    sig = noise_sigma(np.where(V, Lw, np.nan)) or 1.0
+    V = N["V"]
+    Lw, sig = deep_luminance(N)
     big = nsmooth_wide(Lw, V, max(8.0, min(Lw.shape) / 30))[V] / sig
     return "nebula" if big.size and float(np.percentile(big, 90)) > 25 else "sparse"
-VERSION = 7
+
+
+SKY_BLACK = 2.5  # black point of empty sky, in noise units (hides what the detectors leave there)
+SKY_LEVEL = 6.0  # diffuse level (noise units above the frame's darkest sky) from which a patch is not sky
+GRADE_SKY = 0.5  # share of the brightening grade a frame with empty sky takes (it lifts faint halos into a haze)
+SKY_SHARE = (0.10, 0.25)  # share of the frame that is empty sky: below the first the frame counts as filled
+
+
+def sky_mask(N: dict, bodies: bool = True) -> np.ndarray:
+    """The pixels of empty sky, found once on all filters together (deeper than any one of them, so faint halos
+    and wisps are left out too): what stands 0.8 noise units above a coarse background is a source; sources are
+    widened, extended ones more. And nothing counts as sky where the level between the sources (the lower quartile
+    of each small patch) stands well above the frame's darkest sky: that is the body of a nebula or of a galaxy,
+    however smooth. What is left to chance: glow as faint as the steps the detectors leave (a few noise units)
+    cannot be told from them, and goes with the sky. `bodies=False` for frames without bright large-scale
+    structure: a smooth high level there is the telescope's own glow (MIRI's long wavelengths), not a nebula."""
+    V = N["V"]
+    Lw, sig0 = deep_luminance(N)
+    c = max(12, min(Lw.shape) // 48)
+    grid = block_reduce(Lw / sig0, V, c, 25)
+    if np.isnan(grid).all():
+        return np.zeros(V.shape, bool)
+    grid = ndi.median_filter(grid[tuple(ndi.distance_transform_edt(np.isnan(grid), return_distances=False, return_indices=True))], size=3, mode="nearest")
+    body = upsample(ndi.gaussian_filter(grid, 1.0, mode="nearest"), V.shape, c, order=1) > SKY_LEVEL
+    x = np.where(V, Lw, np.nan)
+    r = x - mesh_background(x, V, 6, 10)
+    r = r - np.nanmedian(r[V])
+    sig = noise_sigma(r)
+    if not math.isfinite(sig) or sig <= 0:
+        return np.zeros(V.shape, bool)
+    det = V & (nsmooth(np.where(V, r, 0), V, 1.5) > 0.8 * sig)
+    big = det & ndi.binary_opening(det, iterations=3)
+    det = ndi.binary_dilation(det, iterations=3) | ndi.binary_dilation(big, iterations=10)
+    return V & ~det & ~body if bodies else V & ~det
+
+
+VERSION = 8
 
 # ───────────────────────── download ─────────────────────────
 
@@ -387,15 +446,20 @@ def upsample(grid: np.ndarray, shape: tuple[int, int], c: int, order: int = 3) -
     return ndi.map_coordinates(g, [Y, X], order=order, mode="nearest").astype(np.float32)
 
 
-def mesh_background(x: np.ndarray, valid: np.ndarray, cells: float = 6, q: float = 10, order: int = 3) -> np.ndarray:
+def mesh_background(x: np.ndarray, valid: np.ndarray, cells: float = 6, q: float = 10, order: int = 3, smooth_fill: bool = False) -> np.ndarray:
     """Sky level on a mesh of cells (q-th percentile of the valid pixels in each), smooth between cells."""
     H, W = x.shape
     c = int(max(32, min(H, W) / cells))
     grid = block_reduce(x, valid, c, q)
     if np.isnan(grid).all():
         return np.zeros(x.shape, np.float32)
-    idx = ndi.distance_transform_edt(np.isnan(grid), return_distances=False, return_indices=True)
-    grid = ndi.median_filter(grid[tuple(idx)], size=3, mode="nearest")
+    if smooth_fill:  # under a large source: a smooth surface from the sky all around it, not the nearest cell's level
+        ok = np.isfinite(grid)
+        grid = np.where(ok, ndi.median_filter(grid[tuple(ndi.distance_transform_edt(~ok, return_distances=False, return_indices=True))], size=3, mode="nearest"), np.nan)
+        grid = inpaint(grid, ok)
+    else:
+        idx = ndi.distance_transform_edt(np.isnan(grid), return_distances=False, return_indices=True)
+        grid = ndi.median_filter(grid[tuple(idx)], size=3, mode="nearest")
     return upsample(ndi.gaussian_filter(grid, 0.6, mode="nearest") if order == 3 else grid, x.shape, c, order=order)
 
 
@@ -419,61 +483,86 @@ def sky_background(x: np.ndarray, valid: np.ndarray, fine: bool = False) -> np.n
     sky = valid & ~det
     if sky.mean() < 0.15:  # almost no clean sky between sources: mask only the brightest
         sky = valid & ~ndi.binary_dilation(valid & (nsmooth(np.where(valid, r, 0), valid, 1.5) > 3 * sig), iterations=3)
-    bg = mesh_background(x, sky, 40, 50, order=1)
+    return sky_mesh(x, sky)
+
+
+def sky_mesh(x: np.ndarray, sky: np.ndarray) -> np.ndarray:
+    """The sky level under the whole frame, from the pixels of empty sky: their median on a fine mesh (carried
+    smoothly under the sources and nebulae from the sky around them), plus each row's and column's own offset."""
+    bg = mesh_background(x, sky, 40, 50, order=1, smooth_fill=True)
     # detector stripes (rows/columns of slightly different level): remove each row's and column's sky median
     rr = np.where(sky, x - bg, np.nan)
     for axis in (1, 0):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             med = np.nanmedian(rr, axis=axis)
-        med = np.where(np.isfinite(med), med, 0).astype(np.float32)
+        # only for rows and columns with enough sky to tell: a column that is mostly nebula, its few sky pixels
+        # sitting on a star's diffraction spike, would be shifted as a whole and show as a line
+        enough = sky.sum(axis=axis) >= 0.2 * sky.shape[axis]
+        med = np.where(np.isfinite(med) & enough, med, 0).astype(np.float32)
         off = med[:, None] if axis == 1 else med[None, :]
         bg = bg + off
         rr = rr - off
     return bg
 
 
-def stripes(x: np.ndarray, V: np.ndarray, sig: float, scale_px: float) -> np.ndarray:
+def stripes(x: np.ndarray, V: np.ndarray, sig: float, scale_px: float, length: float = 16.0) -> np.ndarray:
     """Readout stripes (NIRCam's 1/f noise: rows slightly brighter or darker than their neighbours, over the
-    length of a readout channel, ~16″), as a map to subtract. Measured on a high-passed copy, on pixels that look
-    like sky (bright stars and sharp structure left out, the rest clipped at ±2σ), as a running mean along each
-    row; only the row-to-row part is kept, so large-scale light (a nebula, a gradient) is never touched."""
+    length of a readout channel, ~16″, or of a whole detector), as a map to subtract. Measured on a high-passed
+    copy, on pixels that look like sky (stars and sharp structure left out, the rest clipped at ±2σ), as a running
+    mean along each row; only the row-to-row part is kept, so large-scale light (a nebula, a gradient) is never
+    touched. The estimate is made twice, on the even and on the odd columns: real stripes agree between the two,
+    noise and nebula structure do not, and each place keeps only the share of the model the two halves agree on
+    (a local Wiener filter), so nothing is removed where there are no stripes."""
     H, W = x.shape
     s = max(6.0, min(H, W) / 50)
-    r = np.where(V, x - nsmooth_wide(x, V, s), 0).astype(np.float32)
-    ok = V & (np.abs(r) < 2.5 * sig)
+    x0 = np.where(V, x, 0).astype(np.float32)
+    # the large-scale light, worked out without the stars: a bright star's halo would otherwise leak into the
+    # high-passed copy and its whole neighbourhood would be left out
+    M = V
+    for _ in range(2):
+        r = x0 - nsmooth_wide(x0, M, s)
+        M = V & ~ndi.binary_dilation(V & (np.abs(r) > 3 * sig), iterations=2)
+    ok = M & (np.abs(r) < 2.5 * sig)
     rw = np.where(ok, np.clip(r, -2 * sig, 2 * sig), 0).astype(np.float32)
-    L = max(31, int(16.0 / scale_px)) | 1
-    num = ndi.uniform_filter1d(rw, L, axis=1, mode="constant")
-    den = ndi.uniform_filter1d(ok.astype(np.float32), L, axis=1, mode="constant")
-    rowm = np.where(den > 0.3, num / np.maximum(den, 1e-3), 0).astype(np.float32)
-    model = rowm - ndi.gaussian_filter1d(rowm, s, axis=0, mode="nearest")
-    return np.where(V, model, 0).astype(np.float32)
+    L = min(max(31, int(length / scale_px)) | 1, (W // 2) | 1)
+
+    def rows(sel: np.ndarray) -> np.ndarray:
+        num = ndi.uniform_filter1d(np.where(sel, rw, 0), L, axis=1, mode="constant")
+        den = ndi.uniform_filter1d(sel.astype(np.float32), L, axis=1, mode="constant")
+        rowm = np.where(den > 0.08, num / np.maximum(den, 1e-3), 0).astype(np.float32)
+        return rowm - ndi.gaussian_filter1d(rowm, s, axis=0, mode="nearest")
+
+    even = np.zeros((1, W), bool)
+    even[:, 0::2] = True
+    a, b, m = rows(ok & even), rows(ok & ~even), rows(ok)
+    box = lambda v: ndi.uniform_filter(v, (15, L), mode="nearest")  # noqa: E731
+    agree = np.clip(box(a * b) / np.maximum(box(0.25 * (a + b) ** 2), 1e-30), 0, 1)
+    return np.where(V, m * agree, 0).astype(np.float32)
 
 
-def stripes_checked(x: np.ndarray, V: np.ndarray, sig: float, scale_px: float) -> np.ndarray:
-    """stripes(), applied only as far as it is reliable: the stripes are measured independently on the even and on
-    the odd columns; real readout stripes agree (correlation 0.5-0.9 on NIRCam frames), a model of noise or of
-    nebula structure does not (~0.2). Below 0.3 nothing is removed, from 0.7 all of it."""
-    Ve, Vo = V.copy(), V.copy()
-    Ve[:, 1::2] = False
-    Vo[:, 0::2] = False
-    a_full, b_full = stripes(x, Ve, sig, scale_px), stripes(x, Vo, sig, scale_px)
-    a, b = a_full[:, 0::2], b_full[:, 1::2]
-    k = min(a.shape[1], b.shape[1])
-    a, b = a[:, :k], b[:, :k]
-    m = (a != 0) & (b != 0)
-    if m.sum() < 1000:
-        return np.zeros_like(x, dtype=np.float32)
-    c = float(np.corrcoef(a[m], b[m])[0, 1])
-    w = float(np.clip((c - 0.3) / 0.4, 0, 1)) if math.isfinite(c) else 0.0
-    if w <= 0:
-        return np.zeros_like(x, dtype=np.float32)
-    # stripes run along rows: each half's row profile applies to the whole row
-    model = np.zeros_like(x, dtype=np.float32)
-    model[:, 0::2], model[:, 1::2] = a_full[:, 0::2], b_full[:, 1::2]
-    model = ndi.uniform_filter1d(model, 3, axis=1)
-    return np.where(V, model * np.float32(w), 0).astype(np.float32)
+def destripe(x: np.ndarray, V: np.ndarray, sig: float, scale_px: float) -> np.ndarray:
+    """The stripes to subtract. They run along the detector's rows, which a mosaic can show either way up: the
+    direction is the one across which neighbouring pixels differ more than along it (stripes add to the first
+    only). Only that direction is treated, since the other holds Webb's long diffraction spikes, which are
+    straight lines too. First over the length of a detector, then of a readout channel."""
+    def mad(d: np.ndarray) -> float:
+        d = d[np.isfinite(d)]
+        return float(np.median(np.abs(d - np.median(d)))) if d.size > 200 else float("nan")
+
+    xv = np.where(V, x, np.nan)
+    across_rows, along_rows = mad(xv[3:, :] - xv[:-3, :]), mad(xv[:, 3:] - xv[:, :-3])
+    total = np.zeros(x.shape, np.float32)
+    if not (math.isfinite(across_rows) and math.isfinite(along_rows)) or min(across_rows, along_rows) <= 0:
+        return total
+    ratio = across_rows / along_rows
+    if max(ratio, 1 / ratio) < 1.015:
+        return total
+    turn = ratio < 1
+    for length in (64.0, 16.0):
+        y = np.where(V, x - total, np.nan)
+        total += stripes(y.T, V.T, sig, scale_px, length).T if turn else stripes(y, V, sig, scale_px, length)
+    return total
 
 
 def local_noise(x: np.ndarray, valid: np.ndarray, sig: float, lag: int = 3) -> np.ndarray:
@@ -717,15 +806,28 @@ def spike_spin(hdr: fits.Header, wcs: WCS, n1: int, n2: int, scale: float) -> fl
 def render(layers: list[np.ndarray], used: list[dict], scale_px: float, look: dict | None = None) -> dict:
     """layers: one array per filter on the same grid (row 0 = FITS bottom); scale_px: arcsec per pixel.
     Returns the picture (3,H,W in 0..1) and what scoring needs."""
-    N = normalise(layers, used, scale_px)
-    if frame_class(N) == "sparse":  # mostly empty sky: fine background mesh and destriping everywhere
-        N = normalise(layers, used, scale_px, fine=True)
-        N["cls"] = "sparse"
+    N = normalise(layers, used, scale_px, quick=True)  # a first look: what kind of frame, and where its sky is
+    cls = frame_class(N)
+    # how much of the frame is empty sky. Where there is enough of it, the sky is flattened with a fine mesh fitted
+    # on those pixels (the same ones for every filter), which removes the steps between detectors and exposures;
+    # sources and nebulae keep their light above the sky around them. A frame filled with nebula has no sky to fit:
+    # it keeps one sky level for the whole frame, so none of its glow is subtracted. In between, the two
+    # backgrounds are mixed by one number for the whole frame (as are the black point and the grade further on).
+    sky = sky_mask(N, bodies=cls == "nebula")
+    share = float(sky[N["V"]].mean()) if N["V"].any() else 0.0
+    del N  # its arrays are large, and the second pass needs the room
+    mix = float(smoothstep(np.float32(share), *SKY_SHARE))
+    N = normalise(layers, used, scale_px, fine=cls == "sparse", sky=sky if mix > 0 else None, mix=mix)
+    N["cls"], N["sky_share"], N["sky"] = cls, share, sky
     return colourise(N, look)
 
 
-def normalise(layers: list[np.ndarray], used: list[dict], scale_px: float, fine: bool = False) -> dict:
-    """What does not depend on the look: background, noise, balance, gaps."""
+def normalise(layers: list[np.ndarray], used: list[dict], scale_px: float, fine: bool = False, sky: np.ndarray | None = None,
+              mix: float = 1.0, quick: bool = False) -> dict:
+    """What does not depend on the look: background, noise, balance, gaps. `sky` (see sky_mask): the pixels the
+    fine background is fitted on, the same for every filter; `mix` (0..1): how much of that background is used,
+    the rest being the frame's ordinary one. `quick`: without the stripes and the gap filling (enough to tell
+    what kind of frame this is)."""
     # ── per filter: sky background (coarse mesh), noise ──
     subs, sigs, bgs = [], [], []
     for L in layers:
@@ -737,11 +839,16 @@ def normalise(layers: list[np.ndarray], used: list[dict], scale_px: float, fine:
         fin = np.isfinite(L)
         V = (ndi.distance_transform_edt(fin) > max(2.0, 1.0 / (scale_px))) & fin
         x = np.where(V, L, np.nan)
-        bg = sky_background(x, V, fine)
+        if sky is None:
+            bg = sky_background(x, V, fine)
+        elif mix >= 1:
+            bg = sky_mesh(x, V & sky)
+        else:
+            bg = mix * sky_mesh(x, V & sky) + (1 - mix) * sky_background(x, V, fine)
         x = x - bg
         sg = noise_sigma(x)
         sg = sg if math.isfinite(sg) and sg > 0 else 1.0
-        st = stripes_checked(x, V, sg, scale_px)
+        st = np.zeros(x.shape, np.float32) if quick else destripe(x, V, sg, scale_px)
         x, bg = x - st, bg + st
         bgs.append(bg)
         # far below the sky noise is not light: saturated star centres can come out strongly negative
@@ -780,7 +887,7 @@ def normalise(layers: list[np.ndarray], used: list[dict], scale_px: float, fine:
     anyv = np.logical_or.reduce(valid)
 
     # ── fill one filter's narrow gaps (detector gaps, chip edges) from the others ──
-    if n > 1:
+    if n > 1 and not quick:
         r = min(40, max(3, round(6.0 / (scale_px))))  # gaps up to ~12″ wide
         for i in range(n):
             V = valid[i]
@@ -882,12 +989,32 @@ def colourise(N: dict, look: dict | None = None) -> dict:
     snr2 = snr_ref(t, V)
     sl = local_noise(Lw, V, sig)
     depth = smoothstep(-(sl / sig), -3.0, -1.8)  # 1 where the noise is normal, 0 where ≥3× (few exposures)
+    # a frame with empty sky gets a dark sky whatever the look (2.5 noise units hide what the detectors leave
+    # there); a frame filled with nebula keeps the look's own, lower black point and its faint glow. One value
+    # for the whole picture: a black point that changed from place to place would cut shapes out of it.
+    empty = float(smoothstep(np.float32(N.get("sky_share") or 0.0), *SKY_SHARE))
+    black = look["black"] + max(0.0, SKY_BLACK - look["black"]) * empty
+
+    # light that does not stand clear of the noise pixel by pixel is taken at a coarser scale instead (the same
+    # way in every filter, so colours stay): the sky becomes smooth before it is stretched and set dark, and faint
+    # halos fade out evenly instead of breaking into speckle. Whatever is sharp and significant is untouched.
+    fine_s = nsmooth(Lw, V, 1.0) / sl
+    quiet = V & (snr2 < 1.5)
+    z1 = None  # how far each pixel stands above the noise at the pixel scale
+    if quiet.sum() > 500:
+        z1 = fine_s / max(1.4826 * float(np.median(np.abs(fine_s[quiet] - np.median(fine_s[quiet])))), 1e-6)
+        faint = np.where(V, ndi.gaussian_filter((1 - smoothstep(z1, 2.5, 5.0)).astype(np.float32), 1.0), 0).astype(np.float32)
+        # the coarser scale is made of the faint pixels only: a star's light must not be spread into a ring around it
+        den = np.maximum(ndi.gaussian_filter(faint, 3.0), 1e-3)
+        coarse = lambda a: ndi.gaussian_filter(a * faint, 3.0) / den  # noqa: E731
+        Lw = Lw + faint * (coarse(Lw) - Lw)
+        X = [xi + faint * (coarse(xi) - xi) for xi in X]
 
     def toe(v: np.ndarray, soft: float) -> np.ndarray:  # soft black: no clipping, the sky stays a little above 0
         return 0.5 * (v + np.sqrt(v * v + soft * soft))
 
     # stretch parameters, from the luminance (noise units)
-    x = toe((Lw - look["black"] * sl) / sig, 1.0)
+    x = toe((Lw - black * sl) / sig, 1.0)
     T = max(float(np.percentile(x[V], 99.95)), 30.0)
     med = float(np.median(x[V]))
     f = lambda k: np.arcsinh(med / k) / np.arcsinh(T / k)  # noqa: E731
@@ -901,7 +1028,7 @@ def colourise(N: dict, look: dict | None = None) -> dict:
     curve = lambda v: np.arcsinh(np.maximum(v, 0) / k) / np.arcsinh(T / k)  # noqa: E731
     lum = curve(x)
     # path 1: every filter through the same curve, then coloured (stars stay white, ratios are compressed)
-    S = [curve(toe((xi - look["black"] * si) / sig, si / sig)) for xi, si in zip(X, nsig)]
+    S = [curve(toe((xi - black * si) / sig, si / sig)) for xi, si in zip(X, nsig)]
     rgb_pc = np.einsum("nc,nhw->chw", pal, np.stack(S)) if n > 1 else np.repeat(S[0][None], 3, 0) * pal[0][:, None, None]
     # path 2: linear colour ratios × the luminance curve
     lin = np.einsum("nc,nhw->chw", pal, np.stack(X)) if n > 1 else np.repeat(X[0][None], 3, 0) * pal[0][:, None, None]
@@ -931,7 +1058,10 @@ def colourise(N: dict, look: dict | None = None) -> dict:
     # sharpening at two scales where the signal is strong, without overshoot
     if look["sharp"]:
         d = 0.5 * (Y - ndi.gaussian_filter(Y, 0.8)) + 0.25 * (Y - ndi.gaussian_filter(Y, 2.5))
-        Ys = Y + look["sharp"] * d * smoothstep(snr2, 5, 20)
+        # only where each pixel is well above the noise: a halo that is bright on the whole but faint pixel by
+        # pixel would have its grain sharpened
+        crisp = smoothstep(snr2, 5, 20) * (smoothstep(z1, 3.0, 8.0) if z1 is not None else 1.0)
+        Ys = Y + look["sharp"] * d * crisp
         Y = np.clip(Ys, ndi.minimum_filter(Y, 5), ndi.maximum_filter(Y, 5))
     Y = np.clip(Y, 0, None) ** look["gamma"]
     # burnt-out cores go white
@@ -944,7 +1074,7 @@ def colourise(N: dict, look: dict | None = None) -> dict:
     satur = (out.max(axis=0, keepdims=True) - out.min(axis=0, keepdims=True)) / np.maximum(out.max(axis=0, keepdims=True), 1e-6)
     out = m + (out - m) * (1 + (look["sat"] - 1) * (1 - satur))
     out = np.clip(look["floor"] + (1 - look["floor"]) * out, 0, 1)
-    out = apply_grade(out, V, look.get("grade", 0))
+    out = apply_grade(out, V, look.get("grade", 0) * (1 - (1 - GRADE_SKY) * empty), sky=N.get("sky") if empty > 0 else None, dark=empty)
     out[:, ~V] = 0
     # any hole left (saturated in every filter, no data in any): smooth fill from around it, never black
     core = small_holes(V, max(3000, int(0.006 * V.size)))
@@ -953,8 +1083,8 @@ def colourise(N: dict, look: dict | None = None) -> dict:
             out[c][core] = inpaint(out[c], V)[core]
         V = V | core
 
-    return {"out": out, "V": V, "depth": depth, "t": t, "norm": norm, "n": n, "lum": Y, "frac_valid": frac_valid, "k": k, "balance": balance, "cls": cls,
-            "tone": {"sig": sig, "T": T, "k": k, "off": look["black"] * sl, "gamma": look["gamma"], "wts": wts, "snr": snr2, "bg": N.get("bg"), "gain": N.get("gain")}}
+    return {"out": out, "V": V, "depth": depth, "t": t, "norm": norm, "n": n, "lum": Y, "frac_valid": frac_valid, "k": k, "balance": balance, "cls": cls, "sky_share": N.get("sky_share"),
+            "tone": {"sig": sig, "T": T, "k": k, "off": black * sl, "gamma": look["gamma"], "wts": wts, "snr": snr2, "bg": N.get("bg"), "gain": N.get("gain")}}
 
 
 def to_grid(a: np.ndarray, shape: tuple[int, int], Bl: int, Bd: int, order: int = 3) -> np.ndarray:
