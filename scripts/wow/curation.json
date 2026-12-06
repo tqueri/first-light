@@ -113,5 +113,8 @@
     "jw06368-o055_t055_nircam",
     "jw01837-o014_t016_nircam",
     "jw01345-o003_t023_nircam"
+  ],
+  "flat_sky": [
+    "jw09246-o003_t003_nircam"
   ]
 }

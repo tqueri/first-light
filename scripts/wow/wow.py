@@ -123,6 +123,10 @@ def snr_ref(t: np.ndarray, V: np.ndarray) -> np.ndarray:
 
 _grade_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grade.json")
 GRADE = json.load(open(_grade_file, encoding="utf-8")) if os.path.exists(_grade_file) else None
+# pictures a galaxy fills from edge to edge (chosen by eye, scripts/wow/curation.json): there is no sky in them to
+# fit a background on, and a fitted one digs dark bands into the galaxy's own glow
+_curation_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "curation.json")
+FLAT_SKY = set(json.load(open(_curation_file, encoding="utf-8")).get("flat_sky", [])) if os.path.exists(_curation_file) else set()
 
 
 def apply_grade(out: np.ndarray, V: np.ndarray, amount: float, k: int = 7, sky: np.ndarray | None = None, dark: float = 0.0) -> np.ndarray:
@@ -803,10 +807,11 @@ def spike_spin(hdr: fits.Header, wcs: WCS, n1: int, n2: int, scale: float) -> fl
     return round(((phi + 90) % 180) - 90, 2)
 
 
-def render(layers: list[np.ndarray], used: list[dict], scale_px: float, look: dict | None = None) -> dict:
+def render(layers: list[np.ndarray], used: list[dict], scale_px: float, look: dict | None = None, flat: bool = False) -> dict:
     """layers: one array per filter on the same grid (row 0 = FITS bottom); scale_px: arcsec per pixel.
+    `flat`: remove one sky level per filter instead of a fitted background (see FLAT_SKY).
     Returns the picture (3,H,W in 0..1) and what scoring needs."""
-    N = normalise(layers, used, scale_px, quick=True)  # a first look: what kind of frame, and where its sky is
+    N = normalise(layers, used, scale_px, quick=True, flat=flat)  # a first look: what kind of frame, and where its sky is
     cls = frame_class(N)
     # how much of the frame is empty sky. Where there is enough of it, the sky is flattened with a fine mesh fitted
     # on those pixels (the same ones for every filter), which removes the steps between detectors and exposures;
@@ -817,13 +822,13 @@ def render(layers: list[np.ndarray], used: list[dict], scale_px: float, look: di
     share = float(sky[N["V"]].mean()) if N["V"].any() else 0.0
     del N  # its arrays are large, and the second pass needs the room
     mix = float(smoothstep(np.float32(share), *SKY_SHARE))
-    N = normalise(layers, used, scale_px, fine=cls == "sparse", sky=sky if mix > 0 else None, mix=mix)
+    N = normalise(layers, used, scale_px, fine=cls == "sparse", sky=sky if mix > 0 else None, mix=mix, flat=flat)
     N["cls"], N["sky_share"], N["sky"] = cls, share, sky
     return colourise(N, look)
 
 
 def normalise(layers: list[np.ndarray], used: list[dict], scale_px: float, fine: bool = False, sky: np.ndarray | None = None,
-              mix: float = 1.0, quick: bool = False) -> dict:
+              mix: float = 1.0, quick: bool = False, flat: bool = False) -> dict:
     """What does not depend on the look: background, noise, balance, gaps. `sky` (see sky_mask): the pixels the
     fine background is fitted on, the same for every filter; `mix` (0..1): how much of that background is used,
     the rest being the frame's ordinary one. `quick`: without the stripes and the gap filling (enough to tell
@@ -839,7 +844,10 @@ def normalise(layers: list[np.ndarray], used: list[dict], scale_px: float, fine:
         fin = np.isfinite(L)
         V = (ndi.distance_transform_edt(fin) > max(2.0, 1.0 / (scale_px))) & fin
         x = np.where(V, L, np.nan)
-        if sky is None:
+        if flat:  # one level: the faintest smooth part of the frame
+            sm = nsmooth(x, V, max(6.0, 0.004 * max(x.shape)))
+            bg = np.full(x.shape, np.nanpercentile(np.where(V, sm, np.nan), 0.5), np.float32)
+        elif sky is None:
             bg = sky_background(x, V, fine)
         elif mix >= 1:
             bg = sky_mesh(x, V & sky)
@@ -1181,7 +1189,7 @@ def build(job: dict, out_dir: str, maxside: int = SIZES[0], log=print, detail: b
     P = prepare(job, maxside, log)
     used, nbytes = P["used"], P["nbytes"]
     marks = {"read": round(time.time() - t0, 1)}
-    Rr = render(P["layers"], used, P["scale_px"])  # the look of its class (LOOKS, calibrated in look.json)
+    Rr = render(P["layers"], used, P["scale_px"], flat=g in FLAT_SKY)  # the look of its class (LOOKS, calibrated in look.json)
     out, V, depth, t, norm, n, lum = Rr["out"], Rr["V"], Rr["depth"], Rr["t"], Rr["norm"], Rr["n"], Rr["lum"]
     frac_valid, k, balance = Rr["frac_valid"], Rr["k"], Rr["balance"]
     marks["stretch"] = round(time.time() - t0, 1)
