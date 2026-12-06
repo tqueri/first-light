@@ -5,6 +5,7 @@ export { INSTRUMENTS, instrumentOf } from "./instruments";
 import type { Wcs } from "./ingest/avm";
 import { kindOf } from "./kinds";
 import { OBS_GROUP_SQL, TILE_REF_ORDER } from "./frames/tiles";
+import { fixedCorners } from "./frames/tile-fixes";
 import { displayTarget, tileBin } from "./sky-math";
 
 export type Stats = {
@@ -465,7 +466,7 @@ export async function getTiles(decBin: number, raBin: number): Promise<SkyTile[]
   const r6 = (v: number) => Math.round(v * 1e6) / 1e6;
   return rows
     .filter((r) => tileBin(r.ra, r.dec)[1] === raBin)
-    .map((r) => ({ g: r.g, t: r.t, c: r.corners.map(r6), a: r.area, n: r.n, ...(r.u ? { u: r.u } : {}), ...(r.u && r.big ? { x: 1 as const } : {}) }));
+    .map((r) => ({ g: r.g, t: r.t, c: fixedCorners(r.g, r.corners).map(r6), a: r.area, n: r.n, ...(r.u ? { u: r.u } : {}), ...(r.u && r.big ? { x: 1 as const } : {}) }));
 }
 
 export type CellDetail = {
