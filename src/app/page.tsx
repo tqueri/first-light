@@ -358,14 +358,33 @@ export default async function Home() {
                 return (
                   <figure key={p.obsid} className="group w-[280px] shrink-0 snap-start">
                     <div className="relative aspect-square overflow-hidden rounded-sm border border-line bg-ink-2">
-                      <FrameImg src={frameUrl({ obs: obsGroup(p.obs_id) }, 768)} alt={`Webb ${bandOf(p.instrument).toLowerCase()} image of ${prettyTarget(p.target_name)}, coloured automatically`} className="object-cover transition duration-700 group-hover:scale-105" />
+                      {p.built ? (
+                        // a picture built here from this observation exists: show that one, and lead to its page
+                        <Link href={`/gallery/built/${obsGroup(p.obs_id)}`} className="absolute inset-0 block">
+                          {/* eslint-disable-next-line @next/next/no-img-element -- from Vercel Blob at its final size */}
+                          <img
+                            src={`${p.built}/${p.built_cropped ? "c" : ""}1024.webp`}
+                            alt={`Webb ${bandOf(p.instrument).toLowerCase()} picture of ${prettyTarget(p.target_name)}, built on deepframe`}
+                            loading="lazy"
+                            decoding="async"
+                            className="h-full w-full object-cover transition duration-700 group-hover:scale-105"
+                          />
+                        </Link>
+                      ) : (
+                        <FrameImg src={frameUrl({ obs: obsGroup(p.obs_id) }, 768)} alt={`Webb ${bandOf(p.instrument).toLowerCase()} image of ${prettyTarget(p.target_name)}, coloured automatically`} className="object-cover transition duration-700 group-hover:scale-105" />
+                      )}
                       <span
-                        className="absolute left-3 top-3 rounded-full px-2 py-0.5 font-mono text-[9.5px] tracking-wider text-ink"
+                        className="pointer-events-none absolute left-3 top-3 rounded-full px-2 py-0.5 font-mono text-[9.5px] tracking-wider text-ink"
                         style={{ background: inst.color }}
                         title={`${inst.label} · ${p.filters ?? ""}`}
                       >
                         {bandOf(p.instrument)}
                       </span>
+                      {p.built && (
+                        <span className="pointer-events-none absolute right-3 top-3 rounded-full border border-gold/50 bg-ink/70 px-2 py-0.5 font-mono text-[9.5px] tracking-[0.18em] text-gold uppercase backdrop-blur">
+                          Built here
+                        </span>
+                      )}
                     </div>
                     <figcaption className="mt-3">
                       <p className="truncate text-sm">{prettyTarget(p.target_name)}</p>

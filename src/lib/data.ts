@@ -80,15 +80,19 @@ export type LatestImage = ArchiveImage & {
   kind: string | null;
   /** AI-written description of the programme, if one exists */
   caption: string | null;
+  /** the picture built here from this observation (src/lib/built.ts), when there is one: folder URL of its files */
+  built: string | null;
+  /** that picture has a cropped gallery version (c<size>.webp) */
+  built_cropped: boolean;
 };
 
 /** Most recently released image products, one per target. */
 export async function getLatestImages(limit = 12): Promise<LatestImage[]> {
   "use cache";
   cacheLife("hours");
-  cacheTag("mast");
-  const rows = await sql<ArchiveImage & { target_class: string | null; caption: string | null }>(
-    `select s.*, n.caption from (
+  cacheTag("mast", "built");
+  const rows = await sql<ArchiveImage & { target_class: string | null; caption: string | null; built: string | null; built_cropped: boolean }>(
+    `select s.*, n.caption, b.url as built, coalesce(array_length(b.crop, 1), 0) = 4 as built_cropped from (
        select distinct on (proposal_id, lower(target_name))
          obsid::text, obs_id, target_name, target_class, instrument, filters, t_min, release_mjd, proposal_id,
          proposal_pi, title, jpeg_url, ra, dec
@@ -101,6 +105,7 @@ export async function getLatestImages(limit = 12): Promise<LatestImage[]> {
        order by proposal_id, lower(target_name), em_max desc nulls last
      ) s
      left join program_notes n on n.proposal_id = s.proposal_id
+     left join built_images b on b.g = ${OBS_GROUP_SQL("s.obs_id")} and b.status = 'ok' and b.url is not null
      order by s.release_mjd desc, s.t_min desc
      limit $1`,
     [limit],
