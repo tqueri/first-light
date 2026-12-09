@@ -61,6 +61,41 @@ model BuiltImage {
   @@map("built_images")
 }
 
+/// A colour picture released by the Nancy Grace Roman Space Telescope team (NASA, STScI, Caltech/IPAC), placed on
+/// the sky map under Webb's pictures (src/lib/ingest/roman.ts). Geometry from the AVM block in NASA's file; the
+/// picture is cut into a pyramid of 1024 px tiles on Vercel Blob at <url>/<level>/<col>_<row>.webp (DeepZoom
+/// numbering: level max_level is the stored resolution, each level below halves it).
+model RomanPicture {
+  /// NASA asset page slug (science.nasa.gov/asset/roman/<id>/)
+  id         String   @id
+  /// ok | skipped (no picture or no usable sky geometry on the page: not retried) | failed (retried later)
+  status     String
+  reason     String?
+  title      String
+  credit     String?
+  page_url   String
+  source_url String?
+  /// release id from the AVM block (2026-208a)
+  release    String?
+  /// sky geometry, same shape as gallery_images.wcs (src/lib/ingest/avm.ts Wcs)
+  wcs        Json?
+  /// centre of the picture, degrees
+  ra         Float?
+  dec        Float?
+  /// larger side, degrees
+  size       Float?
+  /// pixels at max_level
+  width      Int?
+  height     Int?
+  tile       Int      @default(1024)
+  min_level  Int?
+  max_level  Int?
+  url        String?
+  checked_at DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("roman_pictures")
+}
+
 /// One-sentence plain-English description of an observing programme, written by an AI model from its
 /// title, targets and object types (src/lib/captions.ts). Shown labelled as AI-written.
 model ProgramNote {

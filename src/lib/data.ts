@@ -2,7 +2,7 @@ import { cacheLife, cacheTag } from "next/cache";
 import { db, sql } from "./db";
 
 export { INSTRUMENTS, instrumentOf } from "./instruments";
-import type { Wcs } from "./ingest/avm";
+import { wcsCentre, type Wcs } from "./ingest/avm";
 import { kindOf } from "./kinds";
 import { OBS_GROUP_SQL, TILE_REF_ORDER } from "./frames/tiles";
 import { fixedCorners } from "./frames/tile-fixes";
@@ -264,22 +264,54 @@ export type SkyPayload = {
    *  cron rebuilds sky_cells and renumbers the ids every run. */
   news: SkyNew[];
   pictures: SkyPicture[];
+  /** pictures released by the Roman Space Telescope team, drawn under Webb's (src/lib/ingest/roman.ts) */
+  roman: RomanSky[];
   generatedAt: string;
 };
 
-/**
- * Sky position of a picture's centre from its embedded geometry: the reference point is at (fx, fy) of the
- * image, so step from it to (0.5, 0.5) along the image's right/up axes (same conventions as the sky map).
- */
-function wcsCentre(w: Wcs): [number, number] {
-  const R = Math.PI / 180;
-  const a = w.ra * R, d = w.dec * R, t = w.rot * R;
-  const E = [-Math.sin(a), 0, -Math.cos(a)];
-  const N = [-Math.sin(d) * Math.cos(a), Math.cos(d), Math.sin(d) * Math.sin(a)];
-  const C = [Math.cos(d) * Math.cos(a), Math.sin(d), -Math.cos(d) * Math.sin(a)];
-  const du = Math.tan((0.5 - w.fx) * w.w * R), dv = Math.tan((0.5 - w.fy) * w.h * R);
-  const v = C.map((c, i) => c + (-E[i] * Math.cos(t) - N[i] * Math.sin(t)) * du + (N[i] * Math.cos(t) - E[i] * Math.sin(t)) * dv);
-  return [((Math.atan2(-v[2], v[0]) / R) % 360 + 360) % 360, Math.asin(v[1] / Math.hypot(v[0], v[1], v[2])) / R];
+/** A Roman Space Telescope picture on the sky: a pyramid of tiles on Blob at `${url}/<level>/<col>_<row>.webp`. */
+export type RomanSky = {
+  id: string;
+  title: string;
+  credit: string | null;
+  page: string;
+  /** sky geometry of the whole picture (AVM): reference point and its place in the picture, size, rotation */
+  wcs: Wcs;
+  /** centre, degrees */
+  ra: number;
+  dec: number;
+  /** larger side, degrees */
+  size: number;
+  url: string;
+  /** pixels at level `l1` (the finest); each level below halves them */
+  width: number;
+  height: number;
+  tile: number;
+  /** coarsest level stored (the whole picture in one tile) and finest */
+  l0: number;
+  l1: number;
+};
+
+/** Roman pictures that are built, largest first (a missing table means none yet). */
+export async function getRomanPictures(): Promise<RomanSky[]> {
+  "use cache";
+  cacheLife("hours");
+  cacheTag("roman");
+  try {
+    const rows = await sql<{
+      id: string; title: string; credit: string | null; page_url: string; wcs: Wcs; ra: number; dec: number; size: number;
+      url: string; width: number; height: number; tile: number; min_level: number; max_level: number;
+    }>(
+      `select id, title, credit, page_url, wcs, ra, dec, size, url, width, height, tile, min_level, max_level
+       from roman_pictures where status = 'ok' and url is not null order by size desc`,
+    );
+    return rows.map((r) => ({
+      id: r.id, title: r.title, credit: r.credit, page: r.page_url, wcs: r.wcs, ra: r.ra, dec: r.dec, size: r.size,
+      url: r.url, width: r.width, height: r.height, tile: r.tile, l0: r.min_level, l1: r.max_level,
+    }));
+  } catch {
+    return [];
+  }
 }
 
 /** Gallery images that can be placed on the sky: Webb pictures (not Hubble-only), no annotated versions. */
@@ -409,8 +441,8 @@ async function getSkyNews(): Promise<SkyNew[]> {
 export async function getSkyPayload(): Promise<SkyPayload> {
   "use cache";
   cacheLife("hours");
-  cacheTag("mast", "gallery");
-  const [rows, news, pictures] = await Promise.all([
+  cacheTag("mast", "gallery", "roman");
+  const [rows, news, pictures, roman] = await Promise.all([
     sql<{
       id: number; ra: number; dec: number; n_products: number; n_image: number; n_spectrum: number; n_cube: number;
       n_timeseries: number; inst_mask: number; first_mjd: number | null; last_mjd: number | null; n_programs: number;
@@ -418,6 +450,7 @@ export async function getSkyPayload(): Promise<SkyPayload> {
     }>(`select * from sky_cells order by first_mjd nulls last`),
     getSkyNews(),
     getSkyPictures(),
+    getRomanPictures(),
   ]);
   const r3 = (n: number) => Math.round(n * 1000) / 1000;
   const r1 = (n: number | null) => (n == null ? 0 : Math.round(n * 10) / 10);
@@ -427,6 +460,7 @@ export async function getSkyPayload(): Promise<SkyPayload> {
     targets: rows.map((c) => displayTarget(c.ra, c.dec, c.target)),
     news,
     pictures,
+    roman,
     generatedAt: new Date().toISOString(),
   };
 }

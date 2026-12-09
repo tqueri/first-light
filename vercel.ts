@@ -8,5 +8,9 @@ export const config: VercelConfig = {
   installCommand: "npx --yes pnpm@11.3.0 install --frozen-lockfile",
   buildCommand: "npx --yes pnpm@11.3.0 run build",
   // Daily archive refresh (MAST + ESA/Webb; exoplanet spectra on Mondays). Requires CRON_SECRET.
-  crons: [{ path: "/api/cron/refresh", schedule: "30 6 * * *" }],
+  // Then one newly released Roman Space Telescope picture a day, copied to Blob (src/lib/ingest/roman.ts).
+  crons: [
+    { path: "/api/cron/refresh", schedule: "30 6 * * *" },
+    { path: "/api/cron/roman", schedule: "15 7 * * *" },
+  ],
 };

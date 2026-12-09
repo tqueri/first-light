@@ -6,7 +6,7 @@ import { ArrowUpRight, Pause, Play, Search, X, Crosshair, Layers, Sparkles } fro
 import Image from "next/image";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
-import type { SkyNew, SkyPicture, SkyTile } from "@/lib/data";
+import type { RomanSky, SkyNew, SkyPicture, SkyTile } from "@/lib/data";
 import { INSTRUMENTS, instrumentOf } from "@/lib/instruments";
 import { esaImage, frameUrl, mastFile, obsIdFromJpeg, tileUrl } from "@/lib/images";
 import { builtFile } from "@/lib/built-shared";
@@ -14,7 +14,7 @@ import { bvToRgb, decToDms, galacticToRaDec, raDecToVec, raToHms, SKY_PRESETS, t
 
 /* ───────────────────────── types ───────────────────────── */
 
-type Payload = { cells: number[][]; targets: string[]; news?: SkyNew[]; pictures?: SkyPicture[]; generatedAt?: string };
+type Payload = { cells: number[][]; targets: string[]; news?: SkyNew[]; pictures?: SkyPicture[]; roman?: RomanSky[]; generatedAt?: string };
 type Cell = {
   idx: number; id: number; ra: number; dec: number; n: number; nImg: number; nSpec: number; nCube: number; nTs: number;
   mask: number; first: number; last: number; nProg: number; target: string;
@@ -475,14 +475,142 @@ type TileSlot = {
   tex: 0 | 192 | 768 | 1280 | 2560;
   covered: boolean; // under an ESA picture: that one shows instead
   seen: number;
+  /** marks where this tile has Webb data, so the Roman pictures (drawn after) stay under it */
+  mask: THREE.Mesh;
 };
+
+/** Webb's picture covers this pixel: inside the feathered edge, where the picture has data (a coarse mip level is
+ * not black: dark sky with its faint stars counts, the empty corners of a rotated mosaic do not). */
+const tileMaskFrag = /* glsl */ `
+  uniform sampler2D uMap; uniform float uFade; varying vec2 vUv;
+  void main() {
+    vec2 e = min(vUv, 1.0 - vUv);
+    vec3 coarse = texture2D(uMap, vUv, 5.0).rgb;
+    if (uFade < 0.99 || min(e.x, e.y) < 0.025 || max(coarse.r, max(coarse.g, coarse.b)) < 0.006) discard;
+    gl_FragColor = vec4(0.0);
+  }`;
 
 function buildTile(t: SkyTile, pictures: PictureSlot[]): TileSlot {
   const corners = [0, 1, 2, 3].map((i) => new THREE.Vector3(...(raDecToVec(t.c[i * 2], t.c[i * 2 + 1]) as number[])));
   const centre = corners.reduce((s, c) => s.add(c), new THREE.Vector3()).normalize();
   // hidden when its centre or a corner falls inside an official picture: that one is shown on top instead
   const covered = pictures.some((p) => [centre, ...corners].some((v) => insidePicture(p, v)));
-  return { t, centre, size: Math.sqrt(t.a), mesh: quadMesh(corners), tex: 0, covered, seen: 0 };
+  const mesh = quadMesh(corners);
+  // same geometry and uniforms (texture, fade); writes only the stencil
+  const mask = new THREE.Mesh(
+    mesh.geometry,
+    new THREE.ShaderMaterial({
+      vertexShader: pictureVert,
+      fragmentShader: tileMaskFrag,
+      uniforms: (mesh.material as THREE.ShaderMaterial).uniforms,
+      side: THREE.DoubleSide,
+      colorWrite: false,
+      depthWrite: false,
+      depthTest: false,
+      stencilWrite: true,
+      stencilRef: 1,
+      stencilFunc: THREE.AlwaysStencilFunc,
+      stencilZPass: THREE.ReplaceStencilOp,
+    }),
+  );
+  mask.visible = false;
+  mask.renderOrder = 5.5;
+  return { t, centre, size: Math.sqrt(t.a), mesh, tex: 0, covered, seen: 0, mask };
+}
+
+/* ───────────────────────── Roman Space Telescope pictures (NASA), under Webb's ───────────────────────── */
+
+const romanVert = /* glsl */ `
+  attribute vec2 aPic; varying vec2 vUv; varying vec2 vPic;
+  void main() { vUv = uv; vPic = aPic; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+/** Opaque where the picture has data; its outer edge is feathered and its empty (black) margins let the sky through. */
+const romanFrag = /* glsl */ `
+  uniform sampler2D uMap; uniform float uFade; varying vec2 vUv; varying vec2 vPic;
+  void main() {
+    vec2 e = min(vPic, 1.0 - vPic);
+    float edge = smoothstep(0.0, 0.004, min(e.x, e.y));
+    vec3 c = texture2D(uMap, vUv).rgb;
+    vec3 coarse = texture2D(uMap, vUv, 4.0).rgb;
+    float data = smoothstep(0.002, 0.012, max(coarse.r, max(coarse.g, coarse.b)));
+    gl_FragColor = vec4(c, edge * data * uFade);
+  }`;
+
+type RomanTile = { key: string; level: number; mesh: THREE.Mesh; centre: THREE.Vector3; radius: number; tex: "none" | "loading" | "ok" | "failed"; seen: number };
+type RomanSlot = {
+  p: RomanSky;
+  centre: THREE.Vector3;
+  /** tangent plane at the AVM reference point: the picture is flat in it, so tiles placed in it map exactly */
+  C: THREE.Vector3;
+  right: THREE.Vector3;
+  up: THREE.Vector3;
+  tiles: Map<string, RomanTile>;
+};
+
+function buildRoman(p: RomanSky): RomanSlot {
+  const w = p.wcs;
+  const a = (w.ra * Math.PI) / 180, d = (w.dec * Math.PI) / 180, t = (w.rot * Math.PI) / 180;
+  const C = new THREE.Vector3(...(raDecToVec(w.ra, w.dec) as number[]));
+  // the same axes as pictureCorners(), at the reference point instead of the centre
+  const E = new THREE.Vector3(-Math.sin(a), 0, -Math.cos(a));
+  const N = new THREE.Vector3(-Math.sin(d) * Math.cos(a), Math.cos(d), Math.sin(d) * Math.sin(a));
+  const up = N.clone().multiplyScalar(Math.cos(t)).addScaledVector(E, -Math.sin(t));
+  const right = E.clone().multiplyScalar(-Math.cos(t)).addScaledVector(N, -Math.sin(t));
+  return { p, centre: new THREE.Vector3(...(raDecToVec(p.ra, p.dec) as number[])), C, right, up, tiles: new Map() };
+}
+
+/** Point of the picture at fractions x (from the left) and y (from the bottom), in its tangent plane. */
+function romanAt(r: RomanSlot, x: number, y: number): THREE.Vector3 {
+  const w = r.p.wcs;
+  return r.C.clone()
+    .addScaledVector(r.right, (x - w.fx) * ((w.w * Math.PI) / 180))
+    .addScaledVector(r.up, (y - w.fy) * ((w.h * Math.PI) / 180));
+}
+
+/** Pixel size of the picture at a pyramid level (each level below the finest halves it, rounding up). */
+function romanLevelSize(p: RomanSky, level: number): [number, number] {
+  const f = 2 ** (p.l1 - level);
+  return [Math.ceil(p.width / f), Math.ceil(p.height / f)];
+}
+
+function buildRomanTile(r: RomanSlot, level: number, col: number, row: number): RomanTile {
+  const [W, H] = romanLevelSize(r.p, level);
+  const T = r.p.tile;
+  const x0 = (col * T) / W, x1 = Math.min(W, (col + 1) * T) / W;
+  // rows count from the top of the picture; y in the plane counts from the bottom
+  const y1 = 1 - (row * T) / H, y0 = 1 - Math.min(H, (row + 1) * T) / H;
+  const pic = [x0, y0, x1, y0, x1, y1, x0, y1];
+  const corners = [romanAt(r, x0, y0), romanAt(r, x1, y0), romanAt(r, x1, y1), romanAt(r, x0, y1)];
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(corners.flatMap((c) => [c.x, c.y, c.z]), 3));
+  g.setAttribute("uv", new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2));
+  g.setAttribute("aPic", new THREE.Float32BufferAttribute(pic, 2));
+  g.setIndex([0, 1, 2, 0, 2, 3]);
+  const mesh = new THREE.Mesh(
+    g,
+    new THREE.ShaderMaterial({
+      vertexShader: romanVert,
+      fragmentShader: romanFrag,
+      uniforms: { uMap: { value: null }, uFade: { value: 0 } },
+      side: THREE.DoubleSide,
+      transparent: true,
+      depthWrite: false,
+      depthTest: false,
+      blending: THREE.NormalBlending,
+      // only where no Webb tile has drawn its mask
+      stencilWrite: true,
+      stencilRef: 1,
+      stencilFunc: THREE.NotEqualStencilFunc,
+      stencilFail: THREE.KeepStencilOp,
+      stencilZFail: THREE.KeepStencilOp,
+      stencilZPass: THREE.KeepStencilOp,
+    }),
+  );
+  mesh.visible = false;
+  // above Webb's tiles in draw order (so after their mask), finer levels over coarser ones; under ESA's pictures (7)
+  mesh.renderOrder = 6 + level * 0.01;
+  const centre = romanAt(r, (x0 + x1) / 2, (y0 + y1) / 2).normalize();
+  const radius = Math.max(...corners.map((c) => centre.angleTo(c.clone().normalize())));
+  return { key: `${level}/${col}_${row}`, level, mesh, centre, radius, tex: "none", seen: 0 };
 }
 
 /* ───────────────────────── component ───────────────────────── */
@@ -499,7 +627,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
   const [selected, setSelected] = useState<Cell | null>(null);
   const [detailEntry, setDetailEntry] = useState<{ id: number; data: Detail } | null>(null);
   const [instMask, setInstMask] = useState(31);
-  const [layers, setLayers] = useState({ pictures: true, tiles: true, milkyway: true, stars: true, constellations: true, grid: true });
+  const [layers, setLayers] = useState({ pictures: true, tiles: true, roman: true, milkyway: true, stars: true, constellations: true, grid: true });
   const [showLayers, setShowLayers] = useState(false);
   const [query, setQuery] = useState("");
   const [playing, setPlaying] = useState(false);
@@ -547,6 +675,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
   const picturesRef = useRef<PictureSlot[]>([]);
   const picturesOnRef = useRef(true);
   const tilesOnRef = useRef(true);
+  const romanOnRef = useRef(true);
   const creditRef = useRef<HTMLParagraphElement>(null);
 
   /* ─── scene ─── */
@@ -556,11 +685,12 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
       stars: number[][],
       cons: { lines: number[][]; labels: [number, number, string, number][] },
       pictures: SkyPicture[],
+      roman: RomanSky[],
     ) => {
       const mount = mountRef.current!;
       let renderer: THREE.WebGLRenderer;
       try {
-        renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
+        renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance", stencil: true });
       } catch {
         setError("WebGL is not available in this browser.");
         return;
@@ -629,7 +759,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
               if (tiles.has(t.g)) continue;
               const s = buildTile(t, slots);
               tiles.set(t.g, s);
-              scene.add(s.mesh);
+              scene.add(s.mesh, s.mask);
             }
           })
           .catch(() => binsAsked.delete(k))
@@ -667,6 +797,37 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
         u.value = null;
         s.tex = 0;
         s.mesh.visible = false;
+        s.mask.visible = false;
+      };
+
+      // Roman Space Telescope pictures: tile pyramids on Blob, the level matched to the zoom, under Webb's tiles
+      const romans = roman.map(buildRoman);
+      let romanLoading = 0;
+      const loadRoman = (r: RomanSlot, t: RomanTile) => {
+        t.tex = "loading";
+        romanLoading++;
+        loader.load(
+          `${r.p.url}/${t.key}.webp`,
+          (tex) => {
+            romanLoading--;
+            if (disposed) return void tex.dispose();
+            tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+            (t.mesh.material as THREE.ShaderMaterial).uniforms.uMap.value = tex;
+            t.tex = "ok";
+          },
+          undefined,
+          () => {
+            romanLoading--;
+            t.tex = "failed";
+          },
+        );
+      };
+      const unloadRoman = (t: RomanTile) => {
+        const u = (t.mesh.material as THREE.ShaderMaterial).uniforms.uMap;
+        (u.value as THREE.Texture | null)?.dispose();
+        u.value = null;
+        t.tex = "none";
+        t.mesh.visible = false;
       };
 
       const loadPicture = (s: PictureSlot, size: "thumb700x" | "screen") => {
@@ -934,8 +1095,79 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
               .slice(0, loadedTiles.length - TILE_MAX_LOADED)
               .forEach(unloadTile);
           const tileTop = bestTile as { s: TileSlot; px: number } | null;
+          for (const s of tiles.values()) s.mask.visible = s.mesh.visible && romanOnRef.current;
 
-          deepTarget = (top && bestPx > 250) || (tileTop && tileTop.px > 250) ? 1 : 0;
+          // Roman pictures: the coarsest level (one tile) as soon as the picture is a few dozen pixels across, then
+          // the level whose pixels match the screen's, for the tiles in view; coarser loaded tiles stay underneath
+          const romanOn = romanOnRef.current;
+          const devArcsec = (fov * 3600) / (mount.clientHeight * renderer.getPixelRatio());
+          let romanTop: { r: RomanSlot; px: number } | null = null;
+          const wanted: { r: RomanSlot; t: RomanTile; off: number }[] = [];
+          for (const r of romans) {
+            const px = (r.p.size / fov) * mount.clientHeight;
+            const off = camDir.angleTo(r.centre);
+            const inView = romanOn && px > 8 && off < half + ((r.p.size / 2) * Math.PI) / 180;
+            const fade = Math.min(1, Math.max(0, (px - 8) / 40));
+            let level = r.p.l0;
+            if (inView) {
+              const finest = (r.p.wcs.w * 3600) / r.p.width; // arcsec per pixel at the finest level
+              level = Math.max(r.p.l0, Math.min(r.p.l1, r.p.l1 - Math.floor(Math.log2(Math.max(1, devArcsec / finest)))));
+              const tile = (L: number, c: number, w: number) => {
+                const key = `${L}/${c}_${w}`;
+                let t = r.tiles.get(key);
+                if (!t) {
+                  t = buildRomanTile(r, L, c, w);
+                  r.tiles.set(key, t);
+                  scene.add(t.mesh);
+                }
+                return t;
+              };
+              wanted.push({ r, t: tile(r.p.l0, 0, 0), off: -1 });
+              if (level > r.p.l0) {
+                const [W, H] = romanLevelSize(r.p, level);
+                const cols = Math.ceil(W / r.p.tile), rows = Math.ceil(H / r.p.tile);
+                // the tiles in view (their meshes are made once; far, never-loaded ones are dropped when many pile up)
+                for (let c = 0; c < cols; c++)
+                  for (let w = 0; w < rows; w++) {
+                    const key = `${level}/${c}_${w}`;
+                    const t = r.tiles.get(key) ?? tile(level, c, w);
+                    const o = camDir.angleTo(t.centre);
+                    if (o < half + t.radius) wanted.push({ r, t, off: o });
+                    else if (r.tiles.size > 400 && t.tex === "none") {
+                      scene.remove(t.mesh);
+                      t.mesh.geometry.dispose();
+                      (t.mesh.material as THREE.Material).dispose();
+                      r.tiles.delete(key);
+                    }
+                  }
+              }
+              if (px > 160 && off < half * 0.7 && (!romanTop || px > romanTop.px)) romanTop = { r, px };
+            }
+            for (const t of r.tiles.values()) {
+              const show = inView && t.tex === "ok" && t.level <= level && camDir.angleTo(t.centre) < half + t.radius;
+              t.mesh.visible = show;
+              if (show) {
+                t.seen = now;
+                (t.mesh.material as THREE.ShaderMaterial).uniforms.uFade.value = fade;
+              }
+            }
+          }
+          wanted.sort((p, q) => p.off - q.off);
+          for (const { r, t } of wanted) {
+            t.seen = now;
+            if (t.tex === "none" && romanLoading < 6) loadRoman(r, t);
+          }
+          // GPU memory: at most ~48 tiles (4 MB each) beyond the ones in view
+          const romanLoaded = romans.flatMap((r) => [...r.tiles.values()].filter((t) => t.tex === "ok" && t.level > r.p.l0));
+          if (romanLoaded.length > 48)
+            romanLoaded
+              .filter((t) => now - t.seen > 2000)
+              .sort((a, b) => a.seen - b.seen)
+              .slice(0, romanLoaded.length - 48)
+              .forEach(unloadRoman);
+          const rTop = romanTop as { r: RomanSlot; px: number } | null;
+
+          deepTarget = (top && bestPx > 250) || (tileTop && tileTop.px > 250) || (rTop && rTop.px > 250) ? 1 : 0;
           const credit = creditRef.current;
           if (credit) {
             const text =
@@ -945,7 +1177,9 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
                   ? tileTop.s.t.u
                     ? `Built here · ${(tileTop.s.t.t ?? tileTop.s.t.g).replace(/_/g, " ")} · data NASA/ESA/CSA/STScI, colours and processing deepframe`
                     : `${(tileTop.s.t.t ?? tileTop.s.t.g).replace(/_/g, " ")} · quick colour preview by deepframe from public Webb data (MAST)`
-                  : "";
+                  : rTop
+                    ? `${rTop.r.p.title} · Nancy Grace Roman Space Telescope · ${rTop.r.p.credit ?? "NASA, STScI, Caltech/IPAC"}`
+                    : "";
             if (credit.textContent !== text) credit.textContent = text;
           }
         }
@@ -1051,7 +1285,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
         setRangeState(range.current);
         timeRef.current = now;
         setTimeMjd(now);
-        initScene(list, stars, cons, p.pictures ?? []);
+        initScene(list, stars, cons, p.pictures ?? [], p.roman ?? []);
         setPictures(p.pictures ?? []);
         setNews(p.news ?? []);
         setLoadedAt(Date.now());
@@ -1088,6 +1322,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
     e.grid!.visible = layers.grid;
     picturesOnRef.current = layers.pictures;
     tilesOnRef.current = layers.tiles;
+    romanOnRef.current = layers.roman;
   }, [layers, cells]);
 
   useEffect(() => {
@@ -1741,6 +1976,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
               [
                 ["pictures", "Webb colour pictures (ESA/Webb)"],
                 ["tiles", "Built here from Webb's raw data (zoom in)"],
+                ["roman", "Roman Space Telescope pictures (NASA), under Webb's"],
                 ["milkyway", "Milky Way (galactic disc model)"],
                 ["stars", "Naked-eye stars (Hipparcos)"],
                 ["constellations", "Constellations"],

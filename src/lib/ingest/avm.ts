@@ -46,6 +46,21 @@ export function parseAvm(xmp: string): Wcs | null {
   };
 }
 
+/**
+ * Sky position of a picture's centre from its embedded geometry: the reference point is at (fx, fy) of the
+ * image, so step from it to (0.5, 0.5) along the image's right/up axes (same conventions as the sky map).
+ */
+export function wcsCentre(w: Wcs): [number, number] {
+  const R = Math.PI / 180;
+  const a = w.ra * R, d = w.dec * R, t = w.rot * R;
+  const E = [-Math.sin(a), 0, -Math.cos(a)];
+  const N = [-Math.sin(d) * Math.cos(a), Math.cos(d), Math.sin(d) * Math.sin(a)];
+  const C = [Math.cos(d) * Math.cos(a), Math.sin(d), -Math.cos(d) * Math.sin(a)];
+  const du = Math.tan((0.5 - w.fx) * w.w * R), dv = Math.tan((0.5 - w.fy) * w.h * R);
+  const v = C.map((c, i) => c + (-E[i] * Math.cos(t) - N[i] * Math.sin(t)) * du + (N[i] * Math.cos(t) - E[i] * Math.sin(t)) * dv);
+  return [((Math.atan2(-v[2], v[0]) / R) % 360 + 360) % 360, Math.asin(v[1] / Math.hypot(v[0], v[1], v[2])) / R];
+}
+
 /** Read the AVM block from the first 256 KB of the image file. {} when the file has none. */
 export async function fetchWcs(id: string): Promise<Wcs | Record<string, never>> {
   for (const size of ["large", "publicationjpg"]) {

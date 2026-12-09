@@ -18,6 +18,7 @@
     "ingest:exo": "tsx scripts/with-db.mts tsx scripts/ingest-exo.mts",
     "ingest:avm": "tsx scripts/with-db.mts tsx scripts/ingest-avm.mts",
     "ingest:placements": "tsx scripts/with-db.mts tsx scripts/ingest-placements.mts",
+    "ingest:roman": "tsx --env-file=.env.local scripts/ingest-roman.mts",
     "ingest": "pnpm ingest:gallery && pnpm ingest:avm && pnpm ingest:exo && pnpm ingest:mast",
     "lab:build": "tsx scripts/with-db.mts tsx scripts/build-lab.mts",
     "wow:jobs": "tsx --env-file=.env.local scripts/wow/jobs.mts",
