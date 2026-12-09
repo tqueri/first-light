@@ -459,9 +459,15 @@ function buildPicture(p: SkyPicture): PictureSlot {
 
 /** Tiles appear below this field of view (degrees): they are arcminutes across, nothing to see further out. */
 const TILE_FOV = 1.2;
-const TILE_MAX_SHOWN = 24;
-const TILE_MAX_LOADED = 40;
+/** tiles in view that get loaded (nearest the centre first); every loaded tile in view is shown */
+const TILE_MAX_IN_VIEW = 150;
+/** the nearest ones also get the sharper files once large on screen */
+const TILE_MAX_SHARP = 24;
+/** GPU memory kept for tiles (MB, estimated): beyond it, tiles out of view go first, least recently seen first */
+const TILE_BUDGET_MB = 700;
 const TILE_MAX_BIG = 3;
+/** estimated GPU memory of a tile's texture by level (RGBA with mipmaps), MB */
+const TILE_MB: Record<number, number> = { 0: 0, 192: 0.2, 768: 3, 1280: 9, 2560: 37 };
 /** full colour renders in flight (each pulls several large frames from MAST) */
 const TILE_MAX_LOADING = 5;
 /** quick previews in flight (MAST 128 px thumbnail, a fraction of a second each) */
@@ -1060,40 +1066,41 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
             if (tilesOn && inView && px > 40 && !hidden && !tilesFailed.has(s)) candidates.push({ s, px, off });
             else s.mesh.visible = false;
           }
-          // what you are looking at first (nearest the centre of the view); then more filters (real colour)
+          // what you are looking at first (nearest the centre of the view); then more filters (real colour). Every
+          // tile in view that has loaded stays on screen; the loading goes from the centre outwards.
           candidates.sort((p, q) => p.off - q.off || q.s.t.n - p.s.t.n);
           let bestTile: { s: TileSlot; px: number } | null = null;
           candidates.forEach(({ s, px }, i) => {
-            const shown = i < TILE_MAX_SHOWN;
-            if (shown) {
-              s.seen = now;
+            s.seen = now;
+            if (i < TILE_MAX_IN_VIEW) {
               // instant preview from MAST's thumbnail, then the colour version, then a sharper one up close
               if (s.tex === 0 && px > 60 && previewsLoading.size < TILE_MAX_PREVIEWS && !previewsLoading.has(s)) loadTile(s, 192);
               if (tilesLoading.size < TILE_MAX_LOADING && !tilesLoading.has(s)) {
                 if (s.tex <= 192 && px > 80) loadTile(s, 768);
-                else if (s.tex === 768 && px > 1000) loadTile(s, 1280);
+                else if (i < TILE_MAX_SHARP && s.tex === 768 && px > 1000) loadTile(s, 1280);
                 // Webb's own pixels, once the 2048 px file would be stretched (px is √area: a long picture is wider than that)
-                else if (s.tex === 1280 && s.t.x && px * renderer.getPixelRatio() > 1500) loadTile(s, 2560);
+                else if (i < TILE_MAX_SHARP && s.tex === 1280 && s.t.x && px * renderer.getPixelRatio() > 1500) loadTile(s, 2560);
               }
-              if (s.tex && (!bestTile || px > bestTile.px)) bestTile = { s, px };
             }
-            s.mesh.visible = shown && s.tex !== 0;
+            if (s.tex && (!bestTile || px > bestTile.px)) bestTile = { s, px };
+            s.mesh.visible = s.tex !== 0;
             (s.mesh.material as THREE.ShaderMaterial).uniforms.uFade.value = Math.min(1, Math.max(0, (px - 40) / 60));
           });
           const loadedTiles = [...tiles.values()].filter((s) => s.tex !== 0);
-          // the largest textures are heavy (≈85 MB each on the GPU): only the few in front of you stay
+          // the largest textures are heavy (≈37 MB each on the GPU): only a few out of view are kept
           const bigTiles = loadedTiles.filter((s) => s.tex === 2560 && now - s.seen > 2000);
-          const bigKept = loadedTiles.filter((s) => s.tex === 2560).length - bigTiles.length;
           bigTiles
             .sort((a, b) => b.seen - a.seen)
-            .slice(Math.max(0, TILE_MAX_BIG - bigKept))
+            .slice(TILE_MAX_BIG)
             .forEach(unloadTile);
-          if (loadedTiles.length > TILE_MAX_LOADED)
-            loadedTiles
-              .filter((s) => now - s.seen > 2000)
-              .sort((a, b) => a.seen - b.seen)
-              .slice(0, loadedTiles.length - TILE_MAX_LOADED)
-              .forEach(unloadTile);
+          // GPU memory: tiles out of view go first, the longest unseen first; tiles in view are never unloaded
+          let tileMb = loadedTiles.reduce((m, s) => m + (s.tex ? TILE_MB[s.tex] : 0), 0);
+          if (tileMb > TILE_BUDGET_MB)
+            for (const s of loadedTiles.filter((x) => x.tex && now - x.seen > 2000).sort((a, b) => a.seen - b.seen)) {
+              if (tileMb <= TILE_BUDGET_MB) break;
+              tileMb -= TILE_MB[s.tex];
+              unloadTile(s);
+            }
           const tileTop = bestTile as { s: TileSlot; px: number } | null;
           for (const s of tiles.values()) s.mask.visible = s.mesh.visible && romanOnRef.current;
 
@@ -1736,7 +1743,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
         <div className="absolute inset-0 grid place-items-center">
           <div className="text-center">
             <div className="mx-auto h-10 w-10 animate-spin rounded-full border border-line-2 border-t-gold" />
-            <p className="eyebrow mt-5">Loading every public Webb pointing…</p>
+            <p className="eyebrow mt-5">Loading every public Webb pointing and Roman picture…</p>
           </div>
         </div>
       )}
@@ -1754,12 +1761,13 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
         )}
       >
         <p className="eyebrow">Interactive sky · J2000 equatorial</p>
-        <h1 className="display mt-3 text-4xl md:text-5xl">Where Webb has looked</h1>
+        <h1 className="display mt-3 text-4xl md:text-5xl">Where Webb and Roman have looked</h1>
         <p className="mt-3 hidden text-sm leading-relaxed text-fg-2 md:block">
           Every glowing point is a spot where Webb has collected public data: gold mostly pictures, blue mostly
           spectra (light split into its colours), violet brightness over time. Gold squares are Webb&apos;s famous
-          colour pictures, placed exactly where they are in the sky: click one to fly in. Drag to look around, scroll
-          to zoom.
+          colour pictures, placed exactly where they are in the sky: click one to fly in. The wide pictures underneath
+          come from NASA&apos;s Roman Space Telescope, which takes in far more sky at once; Webb&apos;s sharper views
+          sit on top. Drag to look around, scroll to zoom.
         </p>
       </div>
 

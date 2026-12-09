@@ -163,7 +163,7 @@ export default async function ScalePage() {
                 Explore deep time <ArrowUpRight className="h-4 w-4" />
               </Link>
               <Link href="/sky" className="inline-flex items-center gap-3 rounded-full border border-line-2 px-6 py-3.5 text-sm hover:border-fg">
-                See where Webb looked
+                See where Webb and Roman looked
               </Link>
             </div>
           </Reveal>

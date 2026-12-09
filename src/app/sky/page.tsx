@@ -11,7 +11,7 @@ import { decToDms, raToHms } from "@/lib/sky-math";
 export const metadata: Metadata = {
   title: "Sky map",
   description:
-    "Every public, calibrated James Webb Space Telescope observation plotted on the real sky, with a time-lapse of the mission.",
+    "Every public, calibrated James Webb Space Telescope observation plotted on the real sky, with a time-lapse of the mission, over the wide pictures of NASA's Roman Space Telescope.",
 };
 
 export default async function SkyPage() {
