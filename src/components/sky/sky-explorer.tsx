@@ -633,7 +633,9 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
   const [selected, setSelected] = useState<Cell | null>(null);
   const [detailEntry, setDetailEntry] = useState<{ id: number; data: Detail } | null>(null);
   const [instMask, setInstMask] = useState(31);
-  const [layers, setLayers] = useState({ pictures: true, tiles: true, roman: true, milkyway: true, stars: true, constellations: true, grid: true });
+  const [layers, setLayers] = useState({ pictures: true, tiles: true, milkyway: true, stars: true, constellations: true, grid: true });
+  /** which telescopes are shown: Webb (its observations, pictures and tiles) and Roman (its pictures) */
+  const [scopes, setScopes] = useState({ webb: true, roman: true });
   const [showLayers, setShowLayers] = useState(false);
   const [query, setQuery] = useState("");
   const [playing, setPlaying] = useState(false);
@@ -682,6 +684,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
   const picturesOnRef = useRef(true);
   const tilesOnRef = useRef(true);
   const romanOnRef = useRef(true);
+  const webbOnRef = useRef(true);
   const creditRef = useRef<HTMLParagraphElement>(null);
 
   /* ─── scene ─── */
@@ -1316,9 +1319,9 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
     const e = engine.current;
     if (!e.cellsPts) return;
     const attr = e.cellsPts.geometry.getAttribute("aVisible") as THREE.BufferAttribute;
-    cellsRef.current.forEach((c, i) => (attr.array[i] = c.mask & instMask ? 1 : 0));
+    cellsRef.current.forEach((c, i) => (attr.array[i] = scopes.webb && c.mask & instMask ? 1 : 0));
     attr.needsUpdate = true;
-  }, [instMask, cells]);
+  }, [instMask, cells, scopes.webb]);
 
   useEffect(() => {
     const e = engine.current;
@@ -1327,10 +1330,11 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
     e.stars!.visible = layers.stars;
     e.constellations!.visible = layers.constellations;
     e.grid!.visible = layers.grid;
-    picturesOnRef.current = layers.pictures;
-    tilesOnRef.current = layers.tiles;
-    romanOnRef.current = layers.roman;
-  }, [layers, cells]);
+    picturesOnRef.current = layers.pictures && scopes.webb;
+    tilesOnRef.current = layers.tiles && scopes.webb;
+    webbOnRef.current = scopes.webb;
+    romanOnRef.current = scopes.roman;
+  }, [layers, cells, scopes]);
 
   useEffect(() => {
     hoverIdx.current = hover ? hover.idx : -1;
@@ -1367,7 +1371,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
   const pick = useCallback((clientX: number, clientY: number): Cell | null => {
     const e = engine.current;
     const mount = mountRef.current;
-    if (!e.camera || !e.positions || !mount) return null;
+    if (!e.camera || !e.positions || !mount || !webbOnRef.current) return null;
     const rect = mount.getBoundingClientRect();
     const x = clientX - rect.left;
     const y = clientY - rect.top;
@@ -1984,7 +1988,6 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
               [
                 ["pictures", "Webb colour pictures (ESA/Webb)"],
                 ["tiles", "Built here from Webb's raw data (zoom in)"],
-                ["roman", "Roman Space Telescope pictures (NASA), under Webb's"],
                 ["milkyway", "Milky Way (galactic disc model)"],
                 ["stars", "Naked-eye stars (Hipparcos)"],
                 ["constellations", "Constellations"],
@@ -2019,6 +2022,39 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
             </div>
           </div>
         )}
+        {/* telescopes: one click shows or hides everything from Webb or from Roman */}
+        <div className="glass flex items-center gap-1 rounded-full p-1" role="group" aria-label="Telescopes shown">
+          {(
+            [
+              ["webb", "Webb", "#f2c46d", "James Webb Space Telescope: observations, colour pictures and tiles"],
+              ["roman", "Roman", "#8fb6ff", "Nancy Grace Roman Space Telescope: wide pictures, under Webb's"],
+            ] as const
+          ).map(([k, label, color, title]) => (
+            <button
+              key={k}
+              onClick={() => {
+                // hiding Webb also closes what was picked among its observations
+                if (k === "webb" && scopes.webb) {
+                  setSelected(null);
+                  setHover(null);
+                }
+                setScopes((v) => ({ ...v, [k]: !v[k] }));
+              }}
+              aria-pressed={scopes[k]}
+              title={title}
+              className={clsx(
+                "flex items-center gap-2 rounded-full px-3 py-1.5 text-xs transition",
+                scopes[k] ? "bg-white/10 text-fg" : "text-muted hover:text-fg-2",
+              )}
+            >
+              <span
+                className="h-2 w-2 rounded-full border transition"
+                style={{ background: scopes[k] ? color : "transparent", borderColor: color }}
+              />
+              {label}
+            </button>
+          ))}
+        </div>
         <button
           onClick={() => setShowLayers((v) => !v)}
           className="glass flex items-center gap-2 rounded-full px-4 py-2 text-xs text-fg-2 hover:text-fg"
