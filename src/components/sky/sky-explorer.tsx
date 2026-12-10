@@ -352,6 +352,26 @@ const markerVert = /* glsl */ `
     vAlpha = 0.75 * aOn;
   }`;
 
+/** Roman pictures while small on screen: a blue dot (Webb's pictures have gold squares). */
+const romanDotVert = /* glsl */ `
+  attribute float aOn; uniform float uPR; varying float vAlpha;
+  void main() {
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    gl_PointSize = 9.0 * uPR * step(0.01, aOn);
+    vAlpha = aOn;
+  }`;
+const romanDotFrag = /* glsl */ `
+  varying float vAlpha;
+  void main() {
+    float r = length(gl_PointCoord - 0.5) * 2.0;
+    if (r > 1.0) discard;
+    // a filled dot with a soft rim
+    float a = (1.0 - smoothstep(0.6, 1.0, r)) * 0.9 + 0.1 * (1.0 - r);
+    gl_FragColor = vec4(0.56, 0.71, 1.0, a * vAlpha);
+  }`;
+/** Below this size on screen (px) a Roman picture also gets its dot; above twice it, the dot is gone. */
+const ROMAN_DOT_PX = 18;
+
 type PictureSlot = {
   p: SkyPicture;
   centre: THREE.Vector3;
@@ -371,7 +391,7 @@ function angSep(ra1: number, dec1: number, ra2: number, dec2: number) {
 }
 
 /** Field of view (vertical, degrees) that fits a picture on screen, allowing for its rotation. */
-function fovFor(p: SkyPicture, aspect: number) {
+function fovFor(p: Pick<SkyPicture, "rot" | "w" | "h">, aspect: number) {
   const t = (p.rot * Math.PI) / 180;
   const w = Math.abs(p.w * Math.cos(t)) + Math.abs(p.h * Math.sin(t));
   const h = Math.abs(p.w * Math.sin(t)) + Math.abs(p.h * Math.cos(t));
@@ -685,6 +705,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
   const tilesOnRef = useRef(true);
   const romanOnRef = useRef(true);
   const webbOnRef = useRef(true);
+  const romansRef = useRef<RomanSlot[]>([]);
   const creditRef = useRef<HTMLParagraphElement>(null);
 
   /* ─── scene ─── */
@@ -811,6 +832,24 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
 
       // Roman Space Telescope pictures: tile pyramids on Blob, the level matched to the zoom, under Webb's tiles
       const romans = roman.map(buildRoman);
+      romansRef.current = romans;
+      const romanDotOn = new Float32Array(romans.length);
+      const rdg = new THREE.BufferGeometry();
+      rdg.setAttribute("position", new THREE.BufferAttribute(new Float32Array(romans.flatMap((r) => [r.centre.x, r.centre.y, r.centre.z])), 3));
+      rdg.setAttribute("aOn", new THREE.BufferAttribute(romanDotOn, 1));
+      const romanDots = new THREE.Points(
+        rdg,
+        new THREE.ShaderMaterial({
+          vertexShader: romanDotVert,
+          fragmentShader: romanDotFrag,
+          uniforms: { uPR: { value: pr } },
+          transparent: true,
+          depthWrite: false,
+          depthTest: false,
+        }),
+      );
+      romanDots.renderOrder = 12;
+      scene.add(romanDots);
       let romanLoading = 0;
       const loadRoman = (r: RomanSlot, t: RomanTile) => {
         t.tex = "loading";
@@ -1113,6 +1152,12 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
           const devArcsec = (fov * 3600) / (mount.clientHeight * renderer.getPixelRatio());
           let romanTop: { r: RomanSlot; px: number } | null = null;
           const wanted: { r: RomanSlot; t: RomanTile; off: number }[] = [];
+          romans.forEach((r, i) => {
+            const px = (r.p.size / fov) * mount.clientHeight;
+            const near = camDir.angleTo(r.centre) < half + ((r.p.size / 2) * Math.PI) / 180;
+            romanDotOn[i] = romanOn && near ? Math.min(1, Math.max(0, (2 * ROMAN_DOT_PX - px) / ROMAN_DOT_PX)) : 0;
+          });
+          rdg.attributes.aOn.needsUpdate = true;
           for (const r of romans) {
             const px = (r.p.size / fov) * mount.clientHeight;
             const off = camDir.angleTo(r.centre);
@@ -1433,6 +1478,29 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
     return marker ? { p: marker.p, marker: true } : null;
   }, []);
 
+  /** A Roman picture's dot under the pointer (only while the dot is shown: the picture is small on screen). */
+  const pickRoman = useCallback((clientX: number, clientY: number): RomanSky | null => {
+    const e = engine.current;
+    const mount = mountRef.current;
+    if (!e.camera || !mount || !romanOnRef.current) return null;
+    const rect = mount.getBoundingClientRect();
+    const x = clientX - rect.left, y = clientY - rect.top, w = rect.width, h = rect.height;
+    const v = new THREE.Vector3();
+    let best: RomanSky | null = null;
+    let bestD = 12 * 12;
+    for (const r of romansRef.current) {
+      if ((r.p.size / view.current.fov) * h >= 2 * ROMAN_DOT_PX) continue;
+      v.copy(r.centre).project(e.camera);
+      if (v.z > 1) continue;
+      const d = (((v.x + 1) / 2) * w - x) ** 2 + (((1 - v.y) / 2) * h - y) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        best = r.p;
+      }
+    }
+    return best;
+  }, []);
+
   const framePicture = useCallback(
     (p: SkyPicture) => {
       const mount = mountRef.current;
@@ -1508,6 +1576,13 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
           }
           return;
         }
+        // a Roman picture's dot: fly in until the picture fills the view
+        const roman = pickRoman(e.clientX, e.clientY);
+        if (roman) {
+          const aspect = mount.clientWidth / Math.max(1, mount.clientHeight);
+          flyTo(roman.ra, roman.dec, fovFor({ rot: roman.wcs.rot, w: roman.wcs.w, h: roman.wcs.h }, aspect));
+          return;
+        }
         const c = pick(e.clientX, e.clientY);
         setSelected(c);
       }
@@ -1532,7 +1607,7 @@ export function SkyExplorer({ monthly }: { monthly: MonthCount[] }) {
       mount.removeEventListener("pointerleave", leave);
       mount.removeEventListener("wheel", wheel);
     };
-  }, [cells, pick, pickPicture, framePicture]);
+  }, [cells, pick, pickPicture, pickRoman, framePicture, flyTo]);
 
   // Opening move: honour ?ra=&dec=&fov= deep links, otherwise glide onto the southern Milky Way.
   useEffect(() => {
