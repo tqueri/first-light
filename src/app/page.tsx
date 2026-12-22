@@ -18,6 +18,8 @@ import { NAV } from "@/lib/nav";
 const CARD_IMAGES: Record<string, { src: string; position?: string; raw?: boolean }> = {
   "/scale": { src: esaImage("weic2216b", "screen"), position: "50% 30%" },
   "/sky": { src: "/images/sky-card.jpg", position: "50% 45%" },
+  "/atlas": { src: esaImage("weic2316a", "screen"), position: "50% 40%" },
+  "/replay": { src: "/images/replay-card.jpg", position: "40% 50%" },
   "/findings": { src: "/images/findings-card.jpg", position: "50% 50%" },
   "/gallery": { src: esaImage("weic2205a", "screen"), position: "60% 50%" },
   "/lab": { src: mastFile("mast:JWST/product/jw02731-o002_t017_miri_f1800w_i2d.jpg"), position: "55% 40%", raw: true },
@@ -182,9 +184,9 @@ export default async function Home() {
                   ? "md:col-span-4 md:row-span-2 min-h-[420px] md:min-h-[560px]"
                   : i < 3
                     ? "md:col-span-2 min-h-[272px]"
-                    : i < 5
-                      ? "md:col-span-3 min-h-[300px]"
-                      : "md:col-span-2 min-h-[280px]";
+                    : i === NAV.length - 1 && (NAV.length - 3) % 2
+                      ? "md:col-span-6 min-h-[300px]"
+                      : "md:col-span-3 min-h-[300px]";
               return (
                 <Reveal key={item.href} delay={(i % 3) * 0.08} className={span}>
                   <Link

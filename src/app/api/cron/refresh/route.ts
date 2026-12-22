@@ -26,9 +26,9 @@ export const maxDuration = 300;
 
 /** Prerendered pages that read each tag. Dynamic ones (/archive, /api/*, gallery details) render on demand. */
 const PAGES_BY_TAG: Record<string, string[]> = {
-  mast: ["/", "/sky", "/api/sky", "/findings"],
+  mast: ["/", "/sky", "/api/sky", "/api/replay", "/findings"],
   gallery: ["/gallery", "/findings", "/api/sky"],
-  built: ["/", "/gallery"],
+  built: ["/", "/gallery", "/api/replay"],
   exo: ["/worlds", "/findings"],
 };
 

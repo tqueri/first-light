@@ -38,7 +38,7 @@ export function SiteNav() {
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
 
-  const immersive = pathname === "/sky" || pathname === "/lab";
+  const immersive = pathname === "/sky" || pathname === "/lab" || pathname === "/replay";
 
   return (
     <header
@@ -63,7 +63,7 @@ export function SiteNav() {
                 <Link
                   href={item.href}
                   className={clsx(
-                    "group relative flex items-baseline gap-1.5 rounded-full px-3 py-1.5 text-[13px] transition-colors",
+                    "group relative flex items-baseline gap-1.5 rounded-full px-2 py-1.5 text-[13px] xl:px-3 transition-colors",
                     active ? "text-fg" : "text-muted hover:text-fg",
                   )}
                 >
@@ -71,14 +71,14 @@ export function SiteNav() {
                     {String(i + 1).padStart(2, "0")}
                   </span>
                   {item.label}
-                  {active && <span className="absolute inset-x-3 -bottom-[17px] h-px bg-gold" />}
+                  {active && <span className="absolute inset-x-2 xl:inset-x-3 -bottom-[17px] h-px bg-gold" />}
                 </Link>
               </li>
             );
           })}
         </ul>
 
-        <div className="ml-auto hidden font-mono text-[10.5px] tracking-[0.14em] text-muted xl:block">
+        <div className="ml-auto hidden font-mono text-[10.5px] tracking-[0.14em] text-muted min-[1360px]:block">
           <MissionClock />
         </div>
 
