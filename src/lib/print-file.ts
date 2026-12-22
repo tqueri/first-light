@@ -21,7 +21,7 @@ const LOCAL = [process.env.CHROME_PATH, "C:/Program Files/Google/Chrome/Applicat
 export async function openBrowser(): Promise<Browser> {
   if (process.env.VERCEL) {
     const { default: chromium } = await import("@sparticuz/chromium");
-    return puppeteer.launch({ args: puppeteer.defaultArgs({ args: chromium.args, headless: "shell" }), executablePath: await chromium.executablePath(), headless: "shell" });
+    return puppeteer.launch({ args: await puppeteer.defaultArgs({ args: chromium.args, headless: "shell" }), executablePath: await chromium.executablePath(), headless: "shell" });
   }
   const executablePath = LOCAL.find((p) => p && existsSync(p));
   if (!executablePath) throw new Error("No Chrome found: set CHROME_PATH.");
