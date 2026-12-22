@@ -58,12 +58,11 @@ function Measures({ size, frame }: { size: SizeKey; frame: FrameKey }) {
     <>
       <div className={`${line} left-0 right-0 flex flex-col items-center`} style={{ top: `calc(100% + ${mm(26)})` }}>
         <span className="block h-2 w-full border-x border-t border-current" />
-        <span className="mt-1.5 whitespace-nowrap">{text(0)}</span>
-        {frame !== "none" && <span className="mt-0.5 whitespace-nowrap opacity-70">with the frame, about</span>}
+        <span className="mt-1.5 whitespace-nowrap">{frame !== "none" && "With frame: "}{text(0)}</span>
       </div>
       <div className={`${line} bottom-0 top-0 flex items-center`} style={{ left: `calc(100% + ${mm(26)})` }}>
         <span className="block h-full w-2 border-y border-r border-current" />
-        <span className="ml-2 whitespace-nowrap">{text(1)}</span>
+        <span className="ml-2 whitespace-nowrap leading-snug">{o.cm[1]} cm<br />{o.in[1]} in</span>
       </div>
     </>
   );

@@ -43,7 +43,7 @@ export function CartView({ test }: { test: boolean }) {
 
   const step = "flex h-9 w-9 items-center justify-center rounded-full border border-line-2 text-fg-2 transition hover:border-fg hover:text-fg disabled:opacity-30";
   return (
-    <div className="grid gap-12 lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-20">
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-12 lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-20">
       <ul>
         {rows.map(({ code, qty, poster: p }) => (
           <li key={code} className="flex gap-5 border-t border-line py-6 last:border-b md:gap-7">
@@ -55,14 +55,15 @@ export function CartView({ test }: { test: boolean }) {
               <p className="mt-1 text-sm text-fg-2">{p.place}, {posterDate(p)}</p>
               <p className="mt-1 text-sm text-muted">{SIZES[p.size].label}, {DESIGNS[p.design].label} design, {p.style === "night" ? "night" : "paper"} colours</p>
               <p className="mt-1 text-sm text-muted">{p.frame === "none" ? "No frame" : `${FRAMES[p.frame].label} frame, about ${outside(p.size, p.frame).in.join(" × ")} in outside`}</p>
-              <div className="mt-4 flex items-center gap-3">
+              <p className="mt-2 tabular-nums md:hidden">{money(qty * posterPrice(p))}</p>
+              <div className="mt-4 flex flex-wrap items-center gap-3">
                 <button type="button" className={step} aria-label={qty === 1 ? "Remove from cart" : "One fewer"} onClick={() => setQty(code, qty - 1)}><Minus className="h-3.5 w-3.5" /></button>
                 <span className="w-5 text-center tabular-nums" aria-label={`${qty} copies`}>{qty}</span>
                 <button type="button" className={step} aria-label="One more" disabled={qty >= MAX_QTY} onClick={() => setQty(code, qty + 1)}><Plus className="h-3.5 w-3.5" /></button>
                 <button type="button" className="ml-2 text-sm text-muted underline decoration-line-2 underline-offset-4 hover:text-fg" onClick={() => setQty(code, 0)}>Remove</button>
               </div>
             </div>
-            <p className="tabular-nums">{money(qty * posterPrice(p))}</p>
+            <p className="hidden tabular-nums md:block">{money(qty * posterPrice(p))}</p>
           </li>
         ))}
       </ul>

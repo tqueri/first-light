@@ -11,6 +11,11 @@ import type { ReplayPayload } from "@/lib/replay-shared";
 import { CITIES } from "@/lib/tonight";
 import { addToCart, useCart } from "./cart";
 import { serif } from "./fonts";
+import birth from "../../../public/images/posters/birth.webp";
+import met from "../../../public/images/posters/met.webp";
+import missed from "../../../public/images/posters/missed.webp";
+import sky from "../../../public/images/posters/sky.webp";
+import wedding from "../../../public/images/posters/wedding.webp";
 import { FrameArt, Framed, outside } from "./frame";
 import { LookUp, SkyTurn } from "./sky-view";
 import { Room } from "./room";
@@ -19,8 +24,9 @@ import { Hung, PosterIdea, VIEWS, type View } from "./wall";
 /** Webb's first pictures came out on 12 July 2022; before that its targets were mostly tests. */
 const WEBB_FROM = Date.UTC(2022, 6, 12);
 
+const PICTURES = { birth, wedding, met, missed, sky };
 /** Starting points: a look and words to change. The pictures in public/images/posters are real posters of these. */
-const IDEAS: { id: string; label: string; title: string; note: string; style: StyleKey; design: DesignKey; frame: Exclude<FrameKey, "none">; view: View }[] = [
+const IDEAS: { id: keyof typeof PICTURES; label: string; title: string; note: string; style: StyleKey; design: DesignKey; frame: Exclude<FrameKey, "none">; view: View }[] = [
   { id: "birth", label: "A birth", title: "Hello, little one", note: "The sky at your very first breath", style: "paper", design: "atlas", frame: "oak", view: VIEWS[2] },
   { id: "wedding", label: "A wedding", title: "We said yes", note: "And every star was there to see it", style: "night", design: "atlas", frame: "black", view: VIEWS[0] },
   { id: "met", label: "The night you met", title: "The night we met", note: "", style: "night", design: "atlas", frame: "oak", view: VIEWS[1] },
@@ -292,7 +298,7 @@ export function PosterDesigner() {
             <li key={i.id} data-stage>
               <button type="button" onClick={() => startFrom(i)} className="group block w-full text-left">
                 <Room room={i.view.room!} sizes="(min-width: 1024px) 28vw, 70vw" className="relative aspect-[4/5] w-full rounded-md [--zoom:1.15]">
-                  <Framed size="12x18" frame={i.frame}><Image src={`/images/posters/${i.id}.webp`} alt={i.title ? `Star map poster titled ${i.title}` : "Poster with stars from edge to edge and no text"} width={720} height={1080} className="block h-full w-full" /></Framed>
+                  <Framed size="12x18" frame={i.frame}><Image src={PICTURES[i.id]} placeholder="blur" sizes="(min-width: 768px) 180px, 120px" alt={i.title ? `Star map poster titled ${i.title}` : "Poster with stars from edge to edge and no text"} className="block h-full w-full" /></Framed>
                 </Room>
                 <span className="mt-3.5 block text-[15px] text-fg">{i.label}</span>
                 <span className="mt-0.5 block text-sm text-muted group-hover:text-gold">Start from this one</span>

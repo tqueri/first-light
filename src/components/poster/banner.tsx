@@ -2,6 +2,7 @@ import { ArrowDown } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { checkPoster, FRAMES, money, PROMISE, SHIPPING, SIZES, zonedTime } from "@/lib/poster";
+import met from "../../../public/images/posters/met.webp";
 import { serif } from "./fonts";
 import { Framed } from "./frame";
 import { LiveSky } from "./live-sky";
@@ -18,7 +19,7 @@ export function PosterBanner() {
     <section data-stage className="relative overflow-hidden bg-ink lg:flex lg:min-h-[min(100svh,980px)] lg:items-center">
       <Room room="evening" priority sizes="(min-width: 1024px) 125vw, 280vw" className="relative h-[54svh] min-h-[340px] w-full [--ax:.42] [--ay:.5] [--zoom:1] lg:absolute lg:inset-0 lg:h-full lg:[--ax:.68] lg:[--ay:.42] lg:[--zoom:1.08]">
         <Framed size="12x18" frame="oak" sweep>
-          <Image src="/images/posters/met.webp" alt="A framed star map poster titled The night we met: the sky over New York on 4 October 2019" width={720} height={1080} preload className="block h-full w-full" />
+          <Image src={met} placeholder="blur" alt="A framed star map poster titled The night we met: the sky over New York on 4 October 2019" sizes="(min-width: 1024px) 340px, 220px" preload className="block h-full w-full" />
           <LiveSky poster={MET} />
         </Framed>
       </Room>
