@@ -13,7 +13,8 @@ function GiftThumb({ poster, on, className }: { poster: Poster; on: GiftKey; cla
   const [art, drawing] = useArt(poster, 1000);
   return <><GiftPicture art={art} on={on} label={`${previewText(poster)}, on a ${GIFTS[on].label.toLowerCase()}`} className={className} />{drawing}</>;
 }
-const line = (p: Poster) => (p.on !== "poster" ? [GIFTS[p.on].spec, p.style === "night" ? "Night sky" : "White sky"] : [`${SIZES[p.size].label}, ${DESIGNS[p.design].label} design, ${p.style === "night" ? "night" : "paper"} colours`, p.frame === "none" ? "No frame" : `${FRAMES[p.frame].label} frame, about ${outside(p.size, p.frame).in.join(" × ")} in outside`]);
+/** What it is, to check before paying: the message of a card word for word. */
+const line = (p: Poster) => (p.on === "mug" ? [GIFTS.mug.spec, p.style === "night" ? "Night sky" : "White sky"] : p.on === "card" ? [GIFTS.card.spec, `${DESIGNS[p.design].label} design, ${p.style === "night" ? "night" : "paper"} colours`, p.note ? `Inside: ${p.note}` : "Blank inside"] : [`${SIZES[p.size].label}, ${DESIGNS[p.design].label} design, ${p.style === "night" ? "night" : "paper"} colours`, p.frame === "none" ? "No frame" : `${FRAMES[p.frame].label} frame, about ${outside(p.size, p.frame).in.join(" × ")} in outside`]);
 
 export function CartView({ test }: { test: boolean }) {
   const cart = useCart();
@@ -24,10 +25,14 @@ export function CartView({ test }: { test: boolean }) {
     return poster ? [{ ...l, poster }] : [];
   });
   const total = totalOf(rows);
-  // the first sky of the cart that is not on a mug yet
+  // the first sky of the cart that is not on a mug yet, or on a card
   const sameSky = (a: Poster, b: Poster) => a.t === b.t && a.lat === b.lat && a.lon === b.lon;
-  const mugs = rows.filter((r) => r.poster.on === "mug"), bare = rows.find((r) => r.poster.on === "poster" && !mugs.some((m) => sameSky(m.poster, r.poster)))?.poster;
-  const offer = bare && rows.length < MAX_LINES ? checkPoster({ ...bare, on: "mug" }) : null, offerCode = offer && encodePoster(offer);
+  const offers = rows.length >= MAX_LINES ? [] : (["mug", "card"] as const).flatMap((on) => {
+    const bare = rows.find((r) => r.poster.on === "poster" && !rows.some((x) => x.poster.on === on && sameSky(x.poster, r.poster)))?.poster;
+    // the line under a poster's title is not a letter: the card is left blank, to be written by hand
+    const poster = bare ? checkPoster({ ...bare, on, note: "" }) : null;
+    return poster ? [{ on, poster, code: encodePoster(poster) }] : [];
+  });
 
   const checkout = async () => {
     setBusy(true);
@@ -64,7 +69,7 @@ export function CartView({ test }: { test: boolean }) {
             <div className="min-w-0 flex-1">
               <p className="text-lg font-light">{p.title || "The sky on your date"}{p.on !== "poster" && <span className="text-muted">, {GIFTS[p.on].label.toLowerCase()}</span>}</p>
               <p className="mt-1 text-sm text-fg-2">{p.place}, {posterDate(p)}</p>
-              {line(p).map((text) => <p key={text} className="mt-1 text-sm text-muted">{text}</p>)}
+              {line(p).map((text) => <p key={text} className="mt-1 whitespace-pre-line break-words text-sm text-muted">{text}</p>)}
               {total.rows[i].less > 0 && <p className="mt-1 text-sm text-gold">{total.rows[i].less === qty ? "25% off" : `25% off ${total.rows[i].less} of them`}</p>}
               <p className="mt-2 tabular-nums md:hidden">{money(total.rows[i].amount)}</p>
               <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -78,15 +83,15 @@ export function CartView({ test }: { test: boolean }) {
           </li>
         ))}
       </ul>
-      {offer && offerCode && (
-        <div className="mt-8 flex items-center gap-5 rounded-md bg-white/[.04] p-3 pr-5">
-          <GiftThumb poster={offer} on="mug" className="relative h-24 w-24 shrink-0 rounded" />
+      {offers.map(({ on, poster, code }) => (
+        <div key={on} className="mt-4 flex items-center gap-5 rounded-md bg-white/[.04] p-3 pr-5 first-of-type:mt-8">
+          <GiftThumb poster={poster} on={on} className="relative h-24 w-24 shrink-0 rounded" />
           <div className="min-w-0 flex-1 sm:flex sm:items-center sm:justify-between sm:gap-6">
-            <p className="text-sm leading-relaxed text-fg-2"><span className="block text-base text-fg">The same sky on a mug</span>{offer.title || offer.place}, all around the horizon. {money(GIFTS.mug.price)}{total.missing > 0 && total.missing <= GIFTS.mug.price ? ", and delivery is free" : ""}.</p>
-            <button type="button" onClick={() => addToCart(offerCode)} className="mt-3 h-10 shrink-0 rounded-full border border-line-2 px-5 text-sm text-fg transition hover:border-gold hover:text-gold sm:mt-0">Add the mug</button>
+            <p className="text-sm leading-relaxed text-fg-2"><span className="block text-base text-fg">{on === "mug" ? "The same sky on a mug" : "A card to go with it"}</span>{on === "mug" ? `${poster.title || poster.place}, all around the horizon.` : "The same sky in front, blank inside for your own words."} {money(GIFTS[on].price)}{total.missing > 0 && total.missing <= GIFTS[on].price ? ", and delivery is free" : ""}.</p>
+            <button type="button" onClick={() => addToCart(code)} className="mt-3 h-10 shrink-0 rounded-full border border-line-2 px-5 text-sm text-fg transition hover:border-gold hover:text-gold sm:mt-0">Add the {GIFTS[on].label.toLowerCase()}</button>
           </div>
         </div>
-      )}
+      ))}
       </div>
 
       <aside className="lg:sticky lg:top-28 lg:self-start">

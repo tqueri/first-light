@@ -16,11 +16,12 @@ const useMoon = ({ p, moon, print }: Drawing, ink: boolean) => useMemo(() => moo
 
 /** The sky in its circle; no name goes under the `words` or over the edge of the sheet. `children` are drawn over it, in the sheet's own coordinates, and end at its edge. */
 function Disc({ d, ring, words = NONE, glow = 1, children }: { d: Drawing; ring?: string; words?: Box[]; glow?: number; children?: ReactNode }) {
-  const { p, id } = d, { R, cx, cy } = discOf(p), { w, h } = areaOf(p), look = discStyle(p);
+  const { p, id } = d, { R, cx, cy } = discOf(p), { w, h } = areaOf(p), look = discStyle(p), small = p.on === "card";
   const room = useMemo(() => {
     const move = ([a, b, c, e]: Box): Box => [a - cx, b - cy, c - cx, e - cy];
-    return { words: words.map(move), inside: move([9, 9, w - 9, h - 9]), air: 0.8 };
-  }, [words, cx, cy, w, h]);
+    const edge = small ? 14 : 9;
+    return { words: words.map(move), inside: move([edge, edge, w - edge, h - edge]), air: 0.8 };
+  }, [words, cx, cy, w, h, small]);
   const map = useSkyMap(p, d.sky, R, look, room), face = useMoon(d, look === "paper");
   return (
     <g transform={`translate(${cx} ${cy})`}>
@@ -31,7 +32,7 @@ function Disc({ d, ring, words = NONE, glow = 1, children }: { d: Drawing; ring?
       <circle r={R} fill={LOOK[look].disc} />
       <g clipPath={`url(#${id})`}>
         {d.band && <image href={d.band} x={-R} y={-R} width={2 * R} height={2 * R} opacity={glow} />}
-        {map && <SkyMap map={map} look={look} id={id} halo={`${id}g`} face={face} />}
+        {map && <SkyMap map={map} look={look} id={id} halo={`${id}g`} face={face} bare={small} />}
         <g transform={`translate(${-cx} ${-cy})`}>{children}</g>
       </g>
       {ring && <circle r={R} fill="none" stroke={ring} strokeWidth={0.6} />}
@@ -58,15 +59,17 @@ export function Bold(d: Drawing) {
   }, [p]);
   const face = useMoon(d, p.style === "paper"), when = new Date(p.t), phase = moonName(MoonPhase(when));
   const from = base[0] - size * 1.05, to = base[0] - size * 0.35;
+  // the sky of a card comes closer to the corner where the Moon is
+  const k = p.on === "card" ? 0.82 : 1;
   return (
     <g className={serif.variable} fontFamily={SERIF}>
       <defs>
         <linearGradient id={`${id}s`} gradientUnits="userSpaceOnUse" x1={0} x2={0} y1={from} y2={to}><stop offset="0" stopColor={sky.disc} stopOpacity={0} /><stop offset="1" stopColor={sky.disc} stopOpacity={0.66} /></linearGradient>
       </defs>
       <rect width={W} height={H} fill={c.page} />
-      {face && <image href={face} x={m} y={m} width={17} height={17} />}
-      <text x={m + 21} y={m + 7.6} fill={c.text} fontSize={6.6} fontWeight={600}>{phase}</text>
-      <text x={m + 21} y={m + 14.6} fill={c.soft} fontSize={6.6} fontWeight={500} fontStyle="italic">{/New|Full/.test(phase) ? "Moon that night" : `Moon, ${Math.round(Illumination(Body.Moon, when).phase_fraction * 100)}% lit`}</text>
+      {face && <image href={face} x={m} y={m} width={17 * k} height={17 * k} />}
+      <text x={m + 21 * k} y={m + 7.6 * k} fill={c.text} fontSize={6.6 * k} fontWeight={600}>{phase}</text>
+      <text x={m + 21 * k} y={m + 14.6 * k} fill={c.soft} fontSize={6.6 * k} fontWeight={500} fontStyle="italic">{/New|Full/.test(phase) ? "Moon that night" : `Moon, ${Math.round(Illumination(Body.Moon, when).phase_fraction * 100)}% lit`}</text>
       <BoldTitle p={p} fill={c.text} />
       <Disc d={d} words={words}>
         {/* the sky calms down under the letters */}
@@ -76,8 +79,9 @@ export function Bold(d: Drawing) {
       <g fill={c.text} fontWeight={500}>
         {p.note && <text x={m} y={foot - 20} fontSize={Math.min(13, (W - 2 * m) / serifEms(p.note))} fontStyle="italic">{p.note}</text>}
         <path d={`M${m} ${foot - 12}H${W - m}`} stroke={c.text} strokeWidth={0.3} />
-        <text x={m} y={foot} fontSize={Math.min(9.4, (W * 0.3) / serifEms(p.place))}>{p.place}</text>
-        <text x={W * 0.49} y={foot} fontSize={9.4} textAnchor="middle">{coords(p)}</text>
+        {/* a card has no room for three of them side by side: the coordinates are on its back */}
+        <text x={m} y={foot} fontSize={Math.min(9.4, (W * (p.on === "card" ? 0.4 : 0.3)) / serifEms(p.place))}>{p.place}</text>
+        {p.on !== "card" && <text x={W * 0.49} y={foot} fontSize={9.4} textAnchor="middle">{coords(p)}</text>}
         <text x={W - m} y={foot} fontSize={9.4} textAnchor="end">{posterDate(p)}</text>
       </g>
     </g>

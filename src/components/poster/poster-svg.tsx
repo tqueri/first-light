@@ -8,7 +8,7 @@
  */
 import { Body, Illumination, Observer, Rotation_EQJ_HOR } from "astronomy-engine";
 import { useEffect, useId, useMemo, useState } from "react";
-import { areaOf, coords, discOf, discStyle, ems, posterDate, productName, type Poster } from "@/lib/poster";
+import { areaOf, coords, discOf, discStyle, ems, frontOf, goesAround, posterDate, productName, type Poster } from "@/lib/poster";
 import { raDecToVec } from "@/lib/sky-math";
 import { altAz } from "@/lib/tonight";
 import { SERIF, serif } from "./fonts";
@@ -114,13 +114,14 @@ const RICH = { atlas: Atlas, bold: Bold, dome: Dome, full: FullSky, round: Round
 /** Width of the Milky Way's picture, on the page and in print: larger where the sky is. */
 const GLOW = { bold: [760, 2400], atlas: [640, 2200], dome: [860, 2800], full: [1000, 3200], simple: [640, 2200], round: [1100, 2700] };
 
-export function PosterSvg({ poster: p, print = false, className, onReady }: { poster: Poster; print?: boolean; className?: string; onReady?: () => void }) {
+export function PosterSvg({ poster, print = false, className, onReady }: { poster: Poster; print?: boolean; className?: string; onReady?: () => void }) {
+  const p = useMemo(() => frontOf(poster), [poster]);
   const [sky, setSky] = useState<SkyData | null>(null);
   const [failed, setFailed] = useState(false);
   const [band, setBand] = useState<{ key: string; url: string } | null>(null);
   const [moon, setMoon] = useState<ImageData | null>(null);
   const { t, lat, lon, style, on, size } = p, id = `poster${useId().replace(/\W/g, "")}`;
-  const design = p.on === "poster" ? p.design : "round", { w: W, h: H } = areaOf(p);
+  const design = goesAround(p.on) ? "round" : p.design, { w: W, h: H } = areaOf(p);
   const key = `${t},${lat},${lon},${style},${p.on},${p.design}`, rich = design !== "simple", ink = discStyle(p) === "paper", px = GLOW[design][print ? 1 : 0];
 
   useEffect(() => {

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import type { Browser } from "puppeteer-core";
 import type Stripe from "stripe";
 import { unpackLines } from "@/lib/order-line";
-import { CONTACT, CURRENCY, posterPrice, posterSpec, SELLER, totalOf, variantOf } from "@/lib/poster";
+import { CONTACT, CURRENCY, posterPrice, posterSpec, SELLER, sidesOf, totalOf, variantOf } from "@/lib/poster";
 import { openBrowser, printFile } from "@/lib/print-file";
 import { createOrder, findOrder, printfulReady, type NewOrder } from "@/lib/printful";
 import { stripe, stripeIsTest } from "@/lib/stripe";
@@ -51,12 +51,15 @@ async function send(client: Stripe, s: Stripe.Checkout.Session, origin: string, 
       const to = s.collected_information?.shipping_details, a = to?.address;
       if (!to || !a?.line1 || !a.city || !a.country || !a.postal_code) throw new Error("the order has no complete address");
       const items: NewOrder["items"] = [];
-      for (const l of lines)
+      for (const l of lines) {
+        const files: NewOrder["items"][number]["files"] = [];
+        for (const { side, place } of sidesOf(l.poster)) files.push({ type: place, url: await printFile(l.code, l.poster, origin, browser, side) });
         items.push({
           external_id: `line-${l.n}`, variant_id: variantOf(l.poster), quantity: l.qty, retail_price: dollars(posterPrice(l.poster)),
           name: `${l.poster.title || l.poster.place}: ${posterSpec(l.poster)}`,
-          files: [{ type: "default", url: await printFile(l.code, l.poster, origin, browser) }],
+          files,
         });
+      }
       order = await createOrder({
         external_id: orderNumber(payment),
         recipient: {

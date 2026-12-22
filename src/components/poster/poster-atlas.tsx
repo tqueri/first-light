@@ -203,17 +203,17 @@ export function useSkyMap(p: Poster, sky: SkyData | null, R: number, look: Style
   }, [sky, t, lat, lon, R, p.names, night, c.star, room]);
 }
 
-/** What useSkyMap() placed, to draw inside the clipped disc. `halo` is the id of a <Halo>, `face` the picture of the Moon. */
-export function SkyMap({ map, look, id, halo, face }: { map: NonNullable<ReturnType<typeof useSkyMap>>; look: StyleKey; id: string; halo: string; face: string | null }) {
+/** What useSkyMap() placed, to draw inside the clipped disc. `halo` is the id of a <Halo>, `face` the picture of the Moon. `bare` leaves out the thin lines of the grid and of the Sun's path, too fine for a card. */
+export function SkyMap({ map, look, id, halo, face, bare }: { map: NonNullable<ReturnType<typeof useSkyMap>>; look: StyleKey; id: string; halo: string; face: string | null; bare?: boolean }) {
   const c = LOOK[look], night = look === "night";
   return (
     <>
-      <path d={map.grid} fill="none" stroke={c.line} strokeOpacity={night ? 0.3 : 0.28} strokeWidth={0.13} />
-      <path id={`${id}e`} d={map.sun} fill="none" stroke={c.planet} strokeOpacity={0.85} strokeWidth={0.28} strokeDasharray="1.7 1.3" />
+      {!bare && <path d={map.grid} fill="none" stroke={c.line} strokeOpacity={night ? 0.3 : 0.28} strokeWidth={0.13} />}
+      {!bare && <path id={`${id}e`} d={map.sun} fill="none" stroke={c.planet} strokeOpacity={0.85} strokeWidth={0.28} strokeDasharray="1.7 1.3" />}
       <path d={map.lines} fill="none" stroke={c.line} strokeOpacity={c.lineOpacity + 0.12} strokeWidth={0.3} strokeLinecap="round" />
       {map.steps.map(([size, d]) => <path key={size} d={d} fill={c.star} fillOpacity={size < 0.4 ? 0.75 : 1} />)}
       <BrightStars list={map.bright} night={night} halo={halo} />
-      {map.sunAt != null && (
+      {!bare && map.sunAt != null && (
         <text fill={c.planet} stroke={c.disc} strokeWidth={0.9} strokeLinejoin="round" paintOrder="stroke" fontFamily={SERIF} fontWeight={600} fontSize={3.9} letterSpacing={0.9} dy={-1.3}>
           <textPath href={`#${id}e`} startOffset={`${map.sunAt * 100}%`}>PATH OF THE SUN</textPath>
         </text>

@@ -2,20 +2,21 @@
 
 import clsx from "clsx";
 import { Play } from "lucide-react";
-import Image from "next/image";
+import Image, { type StaticImageData } from "next/image";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { prettyTarget } from "@/lib/format";
-import { checkPoster, CONTACT, DESIGNS, encodePoster, FRAMES, GIFTS, isGift, LIMITS, MAX_CODE, money, posterPrice, printable, PROMISE, SECOND, SELLER, SHIPPING, SIZES, unprintable, zonedTime, type DesignKey, type FrameKey, type Poster, type ProductKey, type SizeKey, type StyleKey } from "@/lib/poster";
+import { checkPoster, CONTACT, DESIGNS, designsOf, encodePoster, FRAMES, GIFTS, goesAround, isGift, LIMITS, MAX_CODE, money, posterPrice, printable, PROMISE, SECOND, SELLER, SHIPPING, SIZES, unprintable, zonedTime, type DesignKey, type FrameKey, type Poster, type ProductKey, type SizeKey, type StyleKey } from "@/lib/poster";
 import type { ReplayPayload } from "@/lib/replay-shared";
 import { CITIES } from "@/lib/tonight";
 import { addToCart, useCart } from "./cart";
 import { serif } from "./fonts";
+import card from "../../../public/images/products/card-birthday.webp";
 import mug from "../../../public/images/products/mug-met.webp";
 import met from "../../../public/images/posters/met.webp";
 import { FrameArt, Framed, outside } from "./frame";
-import { GiftGallery } from "./gift-picture";
+import { GiftGallery, type GiftView } from "./gift-picture";
 import { IDEAS, ideaText, type Idea } from "./ideas";
 import { LookUp, SkyTurn } from "./sky-view";
 import { Room } from "./room";
@@ -36,10 +37,15 @@ const ABOUT: Record<DesignKey, string> = {
 const WEBB_LINE = new Set<DesignKey>(["atlas", "simple"]);
 
 /** What the sky can be put on. */
-const PRODUCTS: { on: ProductKey; label: string; price: string }[] = [
+const PRODUCTS: { on: ProductKey; label: string; price: string; picture?: StaticImageData }[] = [
   { on: "poster", label: "Poster", price: `$${SIZES["12x18"].price / 100}, framed $${(SIZES["12x18"].price + FRAMES.black.price) / 100}` },
-  { on: "mug", label: GIFTS.mug.label, price: `$${GIFTS.mug.price / 100}` },
+  { on: "mug", label: GIFTS.mug.label, price: `$${GIFTS.mug.price / 100}`, picture: mug },
+  { on: "card", label: GIFTS.card.label, price: `$${GIFTS.card.price / 100}`, picture: card },
 ];
+/** The title each of them starts with. */
+const EXAMPLE: Record<ProductKey, string> = { poster: "The night we met", mug: "The night we met", card: "Happy birthday" };
+/** How many designs stand side by side. */
+const COLUMNS: Record<number, string> = { 3: "grid-cols-3", 5: "grid-cols-5" };
 const viewOf = (i: Idea) => VIEWS.find((v) => v.room === i.room) ?? VIEWS[0];
 
 const HEAD = `${serif.variable} font-[family-name:var(--font-poster)] font-medium leading-[1.02] tracking-[-0.01em]`;
@@ -55,7 +61,7 @@ function seenFilm() {
 }
 
 /** What was typed stays for this visit, so that a mug starts with the sky of the poster before it. */
-const DRAFT = "deepframe:sky", TYPED = ["cityName", "placeText", "date", "time", "title", "note", "style"] as const;
+const DRAFT = "deepframe:sky", TYPED = ["cityName", "placeText", "date", "time", "title", "note", "inside", "style"] as const;
 type Draft = Partial<Record<(typeof TYPED)[number], string>>;
 function lastDraft(): Draft {
   try {
@@ -66,7 +72,7 @@ function lastDraft(): Draft {
   }
 }
 
-const field = "h-11 w-full rounded-md border border-line-2 bg-ink px-3.5 text-[15px] text-fg placeholder:text-dim focus:border-gold focus:outline-none";
+const box = "w-full rounded-md border border-line-2 bg-ink px-3.5 text-[15px] text-fg placeholder:text-dim focus:border-gold focus:outline-none", field = `h-11 ${box}`;
 
 /** The observation nearest to a moment, if there is one within half a day. */
 function webbTarget(d: ReplayPayload | null, t: number): string {
@@ -81,9 +87,13 @@ function webbTarget(d: ReplayPayload | null, t: number): string {
 }
 
 export function PosterDesigner() {
-  // the shop's links say what to make: ?on=mug, ?idea=birth or ?frame=none
-  const params = useSearchParams(), idea = params.get("idea") ?? "", bare = params.get("frame") === "none", asked = params.get("on");
-  const on: ProductKey = isGift(asked) ? asked : "poster", first = IDEAS.find((i) => i.id === idea);
+  // the shop's links say what to make: ?on=mug, ?on=card, ?idea=birth or ?frame=none
+  const params = useSearchParams(), idea = params.get("idea") ?? "", bare = params.get("frame") === "none";
+  const on = useMemo<ProductKey>(() => {
+    const asked = params.get("on");
+    return isGift(asked) ? asked : "poster";
+  }, [params]);
+  const first = IDEAS.find((i) => i.id === idea);
   const [draft] = useState(lastDraft);
   const [cityName, setCityName] = useState(() => {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -92,25 +102,29 @@ export function PosterDesigner() {
   const [placeText, setPlaceText] = useState(draft.placeText ?? "");
   const [date, setDate] = useState(draft.date ?? "2022-07-12");
   const [time, setTime] = useState(draft.time ?? "21:30");
-  const [title, setTitle] = useState(first?.title || (draft.title ?? "The night we met"));
+  const [title, setTitle] = useState(first?.title || (draft.title === undefined || Object.values(EXAMPLE).includes(draft.title) ? EXAMPLE[on] : draft.title));
   const [note, setNote] = useState(first?.title ? first.note : (draft.note ?? ""));
+  const [inside, setInside] = useState(draft.inside ?? "");
   const [style, setStyle] = useState<StyleKey>(first?.style ?? (draft.style === "paper" ? "paper" : "night"));
   const [design, setDesign] = useState<DesignKey>(first?.design ?? "bold");
   const [size, setSize] = useState<SizeKey>("12x18");
   const [frame, setFrame] = useState<FrameKey>(first?.frame ?? (bare ? "none" : "black"));
   const [view, setView] = useState<View>(first ? viewOf(first) : VIEWS[0]);
+  const [giftView, setGiftView] = useState<GiftView>("front");
   const [names, setNames] = useState(true);
   const [webb, setWebb] = useState(true);
   const [log, setLog] = useState<ReplayPayload | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const cart = useCart(), gift = on !== "poster";
+  const cart = useCart(), gift = on !== "poster", around = goesAround(on);
+  // a design that this product does not come in gives way to its first one, but is kept for the next product
+  const choice = useMemo(() => designsOf(on), [on]), look: DesignKey = choice.includes(design) ? design : (choice[0] ?? "simple");
   useEffect(() => {
     try {
-      sessionStorage.setItem(DRAFT, JSON.stringify({ cityName, placeText, date, time, title, note, style } satisfies Draft));
+      sessionStorage.setItem(DRAFT, JSON.stringify({ cityName, placeText, date, time, title, note, inside, style } satisfies Draft));
     } catch {
       // the next product then starts from the example
     }
-  }, [cityName, placeText, date, time, title, note, style]);
+  }, [cityName, placeText, date, time, title, note, inside, style]);
 
   const apply = (i: Idea) => {
     if (i.title) {
@@ -129,6 +143,13 @@ export function PosterDesigner() {
     if (first) apply(first);
     else if (bare) setFrame("none");
   }
+  // an example that nobody changed is not a wish: a birthday card does not start with the night we met
+  const [made, setMade] = useState(on);
+  if (made !== on) {
+    setMade(on);
+    setGiftView("front");
+    if (title === EXAMPLE[made]) setTitle(EXAMPLE[on]);
+  }
 
   const city = CITIES.find((c) => c.name === cityName) ?? CITIES[0];
   const okDate = /^\d{4}-\d{2}-\d{2}$/.test(date) && date >= "1900-01-01" && date <= "2099-12-31" && /^\d{2}:\d{2}$/.test(time);
@@ -144,8 +165,8 @@ export function PosterDesigner() {
   const target = useMemo(() => (t == null ? "" : webbTarget(log, t)), [log, t]);
 
   const poster: Poster | null = useMemo(
-    () => t == null ? null : checkPoster({ t, tz: city.tz, lat: city.lat, lon: city.lon, ...(design === "full" && on === "poster" ? { place: city.name, title: "", note: "", webb: "" } : { place: printable(placeText).trim() || city.name, title, note, webb: webb && WEBB_LINE.has(design) ? target : "" }), style, size, names, frame, design, on }),
-    [t, city, placeText, title, note, style, size, names, webb, target, frame, design, on],
+    () => t == null ? null : checkPoster({ t, tz: city.tz, lat: city.lat, lon: city.lon, ...(look === "full" && on === "poster" ? { place: city.name, title: "", note: "", webb: "" } : { place: printable(placeText).trim() || city.name, title: look === "full" ? "" : title, note: on === "card" ? inside : note, webb: webb && WEBB_LINE.has(look) ? target : "" }), style, size, names, frame, design: look, on }),
+    [t, city, placeText, title, note, inside, style, size, names, webb, target, frame, look, on],
   );
   // the last good poster stays up while a date is being typed; a new date or place turns the sky to it
   const [shown, setShown] = useState<Poster | null>(poster);
@@ -169,12 +190,13 @@ export function PosterDesigner() {
   const add = () => {
     if (!poster) return setMessage("Choose a date between 1900 and 2099 first.");
     const code = encodePoster(poster);
-    if (code.length > MAX_CODE) return setMessage(`That is a little too much text. Shorten the title or the ${gift ? "place" : "message"}.`);
+    if (code.length > MAX_CODE) return setMessage(`That is a little too much text. Shorten the title or the ${around ? "place" : "message"}.`);
     setMessage(addToCart(code) ? "Added to your cart." : "Your cart is full. Order these first, then make more.");
   };
-  const words = gift || design !== "full", price = posterPrice({ size, frame: gift ? "none" : frame, on });
+  // the place is on the back of every card
+  const titled = around || look !== "full", placed = titled || on === "card", price = posterPrice({ size, frame: gift ? "none" : frame, on });
   const count = cart.reduce((n, l) => n + l.qty, 0);
-  const left = words ? unprintable(`${placeText} ${title} ${gift ? "" : note}`) : "";
+  const left = unprintable(`${placed ? placeText : ""} ${titled ? title : ""} ${on === "card" ? inside : titled && !gift ? note : ""}`);
 
   const putOn = (what: ProductKey) => {
     setMessage(null);
@@ -200,7 +222,7 @@ export function PosterDesigner() {
     <>
       <div className="mx-auto grid max-w-[1500px] gap-9 px-5 pt-20 md:px-8 lg:grid-cols-[minmax(0,1fr)_420px] lg:gap-14 lg:pt-[88px]">
         <section aria-label={gift ? `Your ${GIFTS[on].label.toLowerCase()}` : "Your poster"} className="min-w-0 lg:sticky lg:top-[88px] lg:self-start">
-          {gift ? shown && <GiftGallery poster={shown} /> : <>
+          {gift ? shown && <GiftGallery poster={shown} view={giftView} onView={setGiftView} /> : <>
           <div data-stage className="relative -mx-5 md:mx-0">
             {shown && <Hung poster={shown} view={view} still={!!film} over={turn && !film && <SkyTurn from={turn.from} to={turn.to} onDone={endTurn} />} className="aspect-[4/5] w-full md:aspect-auto md:h-[76svh] md:rounded-md lg:h-[calc(100svh-220px)] lg:min-h-[420px]" />}
             {shown && !film && (
@@ -225,34 +247,37 @@ export function PosterDesigner() {
         <div>
           <h1 className={clsx(HEAD, "text-[clamp(2.5rem,3.8vw,3.7rem)]")}>The sky on your date</h1>
           <p className="mt-4 text-[15px] leading-relaxed text-fg-2">
-            {gift
+            {around
               ? "Stand at that place, at that minute, and turn around once: this is the sky you would have seen, from the horizon up. Every star, every planet and the Moon are where they really were, all the way around your mug."
-              : "Lie on your back at that place, at that minute, and look up: this is what was above you. Every star, every planet and the Moon are where they really were, on a poster made to order."}
+              : on === "card"
+                ? "Lie on your back at that place, at that minute, and look up: this is what was above. For a birthday, take the day they were born. Every star, every planet and the Moon are where they really were, with your own words inside the card."
+                : "Lie on your back at that place, at that minute, and look up: this is what was above you. Every star, every planet and the Moon are where they really were, on a poster made to order."}
           </p>
 
           <form className="mt-8 space-y-7" onSubmit={(e) => { e.preventDefault(); add(); }}>
             {group("Put it on", (
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-2.5">
                 {PRODUCTS.map((x) => (
-                  <button key={x.on} type="button" aria-pressed={on === x.on} onClick={() => putOn(x.on)} className={clsx(option(on === x.on), "flex items-center gap-3 p-2")}>
-                    {x.on === "poster"
-                      ? <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-[3px] bg-[#cbc1b2]"><Image src={met} alt="" sizes="40px" className="h-11 w-auto border-2 border-[#1c1d20] shadow-[0_2px_5px_rgb(0_0_0/.4)]" /></span>
-                      : <Image src={mug} alt="" sizes="80px" className="h-14 w-14 shrink-0 rounded-[3px] object-cover object-[50%_42%]" />}
-                    <span className="min-w-0"><span className="block">{x.label}</span><span className="mt-0.5 block text-xs leading-snug tabular-nums text-muted">{x.price}</span></span>
+                  <button key={x.on} type="button" aria-pressed={on === x.on} onClick={() => putOn(x.on)} className={clsx(option(on === x.on), "flex flex-col p-2")}>
+                    {x.picture
+                      ? <Image src={x.picture} alt="" sizes="180px" className="aspect-square w-full rounded-[3px] object-cover object-[50%_50%]" />
+                      : <span className="relative block aspect-square w-full rounded-[3px] bg-[#cbc1b2]"><Image src={met} alt="" sizes="90px" className="absolute inset-0 m-auto h-[78%] w-auto border-[3px] border-[#1c1d20] shadow-[0_3px_9px_rgb(0_0_0/.4)]" /></span>}
+                    <span className="mt-2.5 block px-0.5">{x.label}</span>
+                    <span className="mt-0.5 block px-0.5 text-xs leading-snug tabular-nums text-muted">{x.price}</span>
                   </button>
                 ))}
               </div>
             ))}
 
-            {!gift && group("Design", (
-              <div className="grid grid-cols-5 gap-2">
-                {(Object.keys(DESIGNS) as DesignKey[]).map((k) => (
-                  <button key={k} type="button" aria-pressed={design === k} onClick={() => setDesign(k)} className={clsx(option(design === k), "px-1 pb-2 pt-2.5")}>
-                    <span className="mx-auto block aspect-[2/3] w-[74%] overflow-hidden shadow-[0_0_0_1px_rgb(255_255_255/.14)]"><PosterIdea style={style} design={k} /></span>
+            {choice.length > 0 && group("Design", (
+              <div className={clsx("grid gap-2", COLUMNS[choice.length])}>
+                {choice.map((k) => (
+                  <button key={k} type="button" aria-pressed={look === k} onClick={() => setDesign(k)} className={clsx(option(look === k), "px-1 pb-2 pt-2.5")}>
+                    <span className={clsx("mx-auto block aspect-[2/3] overflow-hidden shadow-[0_0_0_1px_rgb(255_255_255/.14)]", gift ? "w-[52px] sm:w-[58px]" : "w-[74%]")}><PosterIdea style={style} design={k} /></span>
                     <span className="mt-2 block whitespace-nowrap text-center text-xs sm:text-sm">{DESIGNS[k].label}</span>
                   </button>
                 ))}
-                <p className="col-span-5 mt-1 text-xs text-muted">{ABOUT[design]}</p>
+                <p className="col-span-full mt-1 text-xs text-muted">{ABOUT[look]}</p>
               </div>
             ))}
 
@@ -268,13 +293,16 @@ export function PosterDesigner() {
                   {[...CITIES].sort((a, b) => a.name.localeCompare(b.name)).map((c) => <option key={c.name}>{c.name}</option>)}
                 </select>
               </label>
-              {words && <label className="block text-sm text-fg-2"><span className="mb-2 block">Place name to print</span>
+              {placed && <label className="block text-sm text-fg-2"><span className="mb-2 block">Place name to print</span>
                 <input className={field} value={placeText} maxLength={LIMITS.place} placeholder={city.name} onChange={(e) => setPlaceText(e.target.value)} />
               </label>}
-              {words && <label className="col-span-2 block text-sm text-fg-2"><span className="mb-2 block">Title</span>
-                <input className={field} value={title} maxLength={LIMITS.title} onChange={(e) => setTitle(e.target.value)} />
+              {titled && <label className="col-span-2 block text-sm text-fg-2"><span className="mb-2 block">{on === "card" ? "Title on the front" : "Title"}</span>
+                <input className={field} value={title} maxLength={LIMITS.title} onFocus={() => gift && setGiftView("front")} onChange={(e) => setTitle(e.target.value)} />
               </label>}
-              {words && !gift && <label className="col-span-2 block text-sm text-fg-2"><span className="mb-2 block">Message (optional)</span>
+              {on === "card" && <label className="col-span-2 block text-sm text-fg-2"><span className="mb-2 flex justify-between gap-4"><span>Message inside (optional)</span><span className="tabular-nums text-muted">{inside.length} of {LIMITS.inside}</span></span>
+                <textarea className={clsx(box, "block min-h-[7.5rem] resize-y py-2.5 leading-relaxed")} rows={5} value={inside} maxLength={LIMITS.inside} placeholder="Leave it empty to write in it by hand" onFocus={() => setGiftView("inside")} onChange={(e) => setInside(e.target.value)} />
+              </label>}
+              {titled && !gift && <label className="col-span-2 block text-sm text-fg-2"><span className="mb-2 block">Message (optional)</span>
                 <input className={field} value={note} maxLength={LIMITS.note} placeholder="Names, a line from a song" onChange={(e) => setNote(e.target.value)} />
               </label>}
               {left && <p role="status" className="col-span-2 -mt-2 text-xs leading-relaxed text-gold">Left out, because we cannot print it: {left}. We can print ♥ ★ ✦ ☾ ∞</p>}
@@ -282,9 +310,9 @@ export function PosterDesigner() {
 
             {group("Colour", (
               <div className="grid grid-cols-2 gap-3">
-                {([["night", "Night"], ["paper", gift ? "White" : "Paper"]] as const).map(([v, name]) => (
+                {([["night", "Night"], ["paper", around ? "White" : "Paper"]] as const).map(([v, name]) => (
                   <button key={v} type="button" aria-pressed={style === v} onClick={() => setStyle(v)} className={clsx(option(style === v), "flex items-center gap-3 p-2.5")}>
-                    <span className="block h-12 w-8 shrink-0 overflow-hidden shadow-[0_0_0_1px_rgb(255_255_255/.14)]">{gift ? <span className={clsx("flex h-full flex-col justify-end", v === "night" ? "bg-[#131d3a]" : "bg-white")}><span className={clsx("block h-[30%]", v === "night" ? "bg-[#04060b]" : "bg-[#182040]")} /></span> : <PosterIdea style={v} design={design} />}</span>
+                    <span className="block h-12 w-8 shrink-0 overflow-hidden shadow-[0_0_0_1px_rgb(255_255_255/.14)]">{around ? <span className={clsx("flex h-full flex-col justify-end", v === "night" ? "bg-[#131d3a]" : "bg-white")}><span className={clsx("block h-[30%]", v === "night" ? "bg-[#04060b]" : "bg-[#182040]")} /></span> : <PosterIdea style={v} design={look} />}</span>
                     {name}
                   </button>
                 ))}
@@ -322,15 +350,15 @@ export function PosterDesigner() {
             ))}
 
             <div className="space-y-3 text-sm text-fg-2">
-              <label className="flex items-center gap-3"><input type="checkbox" className="h-4 w-4 accent-[#f2c46d]" checked={names} onChange={(e) => setNames(e.target.checked)} /> {words ? "Print the constellations’ names" : "Draw the constellations’ lines"}</label>
-              {!gift && target && WEBB_LINE.has(design) && <label className="flex items-center gap-3"><input type="checkbox" className="h-4 w-4 accent-[#f2c46d]" checked={webb} onChange={(e) => setWebb(e.target.checked)} /> Say what the Webb telescope was looking at that day</label>}
+              <label className="flex items-center gap-3"><input type="checkbox" className="h-4 w-4 accent-[#f2c46d]" checked={names} onChange={(e) => setNames(e.target.checked)} /> {titled ? "Print the constellations’ names" : "Draw the constellations’ lines"}</label>
+              {!gift && target && WEBB_LINE.has(look) && <label className="flex items-center gap-3"><input type="checkbox" className="h-4 w-4 accent-[#f2c46d]" checked={webb} onChange={(e) => setWebb(e.target.checked)} /> Say what the Webb telescope was looking at that day</label>}
             </div>
 
             <div className="sticky bottom-0 z-10 -mx-5 border-t border-line bg-ink/95 px-5 pb-[max(1rem,env(safe-area-inset-bottom))] pt-4 backdrop-blur md:mx-0 md:px-0">
               <div className="flex items-center justify-between gap-4">
                 <p>
                   <span className="block text-2xl font-light tabular-nums">{money(price)}</span>
-                  <span className="mt-0.5 block text-xs text-muted">{gift ? "11 oz mug" : frame === "none" ? "Print only" : `With ${FRAMES[frame].label.toLowerCase()} frame`}{price >= SHIPPING.freeFrom ? ", free delivery" : ", plus delivery"}</span>
+                  <span className="mt-0.5 block text-xs text-muted">{on === "mug" ? "11 oz mug" : on === "card" ? "4 × 6 in card and envelope" : frame === "none" ? "Print only" : `With ${FRAMES[frame].label.toLowerCase()} frame`}{price >= SHIPPING.freeFrom ? ", free delivery" : ", plus delivery"}</span>
                 </p>
                 <button type="submit" className="h-12 shrink-0 rounded-full bg-fg px-8 text-sm font-medium text-ink transition hover:bg-gold">Add to cart</button>
               </div>
@@ -340,9 +368,11 @@ export function PosterDesigner() {
 
           <dl className="mt-8 space-y-4 border-t border-line pt-6 text-sm leading-relaxed">
             <div><dt className="text-fg">Made for you</dt><dd className="text-fg-2">{PROMISE.time} by {SELLER}. Please check the date and the words before you order.</dd></div>
-            <div><dt className="text-fg">Delivery</dt><dd className="text-fg-2">To {SHIPPING.where}. {money(SHIPPING.price)} per order, and free from {money(SHIPPING.freeFrom)}, so always free with a framed poster.{!gift && " Prints and black frames come from Canada; oak and white frames come from the United States, so for an address in Canada customs may ask for taxes at the door."}</dd></div>
-            {gift
-              ? <div><dt className="text-fg">The mug</dt><dd className="text-fg-2">{GIFTS[on].spec}, with a black rim and handle. 9.6 cm high and 8.3 cm wide.</dd></div>
+            <div><dt className="text-fg">Delivery</dt><dd className="text-fg-2">To {SHIPPING.where}. {money(SHIPPING.price)} per order, and free from {money(SHIPPING.freeFrom)}, so always free with a framed poster.{on === "poster" && " Prints and black frames come from Canada; oak and white frames come from the United States, so for an address in Canada customs may ask for taxes at the door."}{on === "card" && " Cards come from the United States in a parcel of their own: order about two weeks ahead. For an address in Canada, customs may ask for taxes on a large order."}</dd></div>
+            {on === "mug"
+              ? <div><dt className="text-fg">The mug</dt><dd className="text-fg-2">{GIFTS.mug.spec}, with a black rim and handle. 9.6 cm high and 8.3 cm wide.</dd></div>
+              : on === "card"
+              ? <div><dt className="text-fg">The card</dt><dd className="text-fg-2">{GIFTS.card.spec}, on thick 350 g/m² paper. 10.2 × 15.2 cm when closed. The place, the minute and the coordinates are on the back, with a small square code that the printer needs.</dd></div>
               : <div><dt className="text-fg">One for each of you</dt><dd className="text-fg-2">{SECOND.label} in the same order.</dd></div>}
             <div><dt className="text-fg">If something is wrong</dt><dd className="text-fg-2">{PROMISE.replace}.</dd></div>
             <div><dt className="text-fg">Payment</dt><dd className="text-fg-2">By card on Stripe&apos;s page. This site never sees your card number.</dd></div>
@@ -354,7 +384,7 @@ export function PosterDesigner() {
       <section className="mx-auto max-w-[1500px] px-5 pt-20 md:px-8 lg:pt-28">
         <h2 className={clsx(HEAD, "text-[clamp(2.2rem,3.4vw,3.3rem)]")}>How to read your sky</h2>
         <dl className="mt-8 grid gap-x-10 gap-y-7 text-[15px] leading-relaxed md:grid-cols-3">
-          {(gift ? [
+          {(around ? [
             ["The trees stand on your horizon", "A star just over them was low in the sky. The higher it is on the mug, the higher you had to look."],
             ["Turn the mug to turn around", "The letters under the trees are the directions. Your title is in front, the place and the minute are on the other side."],
             ["By day, too", "The same stars are up there at noon, hidden by sunlight. The dashed line is the path of the Sun among them."],

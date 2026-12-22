@@ -14,25 +14,35 @@ export const PROMISE = {
 } as const;
 export const CURRENCY = "cad";
 
-/** Prices in cents. The server reads them from here; what the browser sends is never trusted. */
+/** Prices in cents. The server reads them from here; what the browser sends is never trusted. `drawn` is how much larger a design is drawn than printed. */
 export const SIZES = {
-  "12x18": { label: "12 × 18 in", w: 304.8, h: 457.2, price: 5900, framed: true },
+  "12x18": { label: "12 × 18 in", w: 304.8, h: 457.2, drawn: 1, price: 5900, framed: true },
   // the printer has no frame of this size
-  a3: { label: "A3 (29.7 × 42 cm)", w: 297, h: 420, price: 5900, framed: false },
+  a3: { label: "A3 (29.7 × 42 cm)", w: 297, h: 420, drawn: 1, price: 5900, framed: false },
 } as const;
 /**
- * What else the same sky goes on. The size is that of the printed part in mm, as the printer gives it. The rest is read
- * from the printer's own pictures of a numbered drawing: the drawing covers `turn` degrees of the mug, and its places
- * `front` and `back` (from 0 to 1) are what one sees with the handle on the right and on the left.
+ * What else the same sky goes on. The size is that of the printed part in mm, as the printer gives it.
+ *
+ * The mug's drawing goes `around` it. These numbers are read from the printer's own pictures of a numbered drawing: it
+ * covers `turn` degrees, and its places `front` and `back` (from 0 to 1) are what one sees with the handle on the right
+ * and on the left.
+ *
+ * The card is drawn at twice its size, or the words of the designs would be too small to read. Its sheet is 1.7 mm larger
+ * than the card on every side, which the printer cuts off.
  */
 export const GIFTS = {
-  mug: { label: "Mug", name: "Star map mug", spec: "Ceramic mug, 11 oz (325 ml), black inside", w: 228.6, h: 88.9, price: 3900, front: 0.789, back: 0.211, turn: 311 },
+  mug: { label: "Mug", name: "Star map mug", spec: "Ceramic mug, 11 oz (325 ml), black inside", w: 228.6, h: 88.9, drawn: 1, price: 3900, around: { front: 0.789, back: 0.211, turn: 311 } },
+  card: { label: "Card", name: "Star map card", spec: "Folded card, 4 × 6 in, with its envelope", w: 210, h: 311.9, drawn: 2, price: 1400, around: null },
 } as const;
+/** What is cut off the sheet of a card on each side, in the same doubled mm. */
+export const TRIM = { x: 3.4, y: 3.55 } as const;
 /**
  * Ways to draw the same sky: a title so large that it crosses the edge of the sky, a plate from an old star atlas, a sky
  * that hangs from the top of the sheet, stars from edge to edge without a word, or only the essentials.
  */
 export const DESIGNS = { bold: { label: "Bold" }, atlas: { label: "Atlas" }, dome: { label: "Dome" }, full: { label: "Full sky" }, simple: { label: "Simple" } } as const;
+/** The designs to choose from. A card has no room for the small print of the others, and a line near its edge would show how it was cut. */
+export const designsOf = (on: ProductKey): readonly DesignKey[] => (on === "poster" ? (Object.keys(DESIGNS) as DesignKey[]) : on === "card" ? ["bold", "dome", "full"] : []);
 /** What a frame adds to the price. The poster is the same with or without one. */
 export const FRAMES = {
   none: { label: "No frame", price: 0 },
@@ -54,7 +64,7 @@ const VARIANTS: Record<SizeKey, Partial<Record<FrameKey, number>>> = {
   "12x18": { none: 3876, black: 4398, oak: 15026, white: 10752 },
   a3: { none: 48504 },
 };
-const GIFT_VARIANTS: Record<GiftKey, number> = { mug: 11051 };
+const GIFT_VARIANTS: Record<GiftKey, number> = { mug: 11051, card: 14457 };
 export const MAX_LINES = 8;
 export const MAX_QTY = 10;
 
@@ -73,6 +83,7 @@ export type Poster = {
   lon: number;
   place: string;
   title: string;
+  /** under the title of a poster; inside a card, where it may have several lines */
   note: string;
   style: StyleKey;
   size: SizeKey;
@@ -92,7 +103,19 @@ export const isGift = (on: unknown): on is GiftKey => typeof on === "string" && 
 /** The surface a design is laid out on, in mm: the paper, or the printed part of a gift. */
 export const areaOf = (p: Thing) => ({ w: thing(p).w, h: thing(p).h });
 /** Where a drawing that goes all around faces the holder, and what is seen from the other side. */
-export const facesOf = (p: Pick<Poster, "on">) => (p.on === "poster" ? { front: 0.5, back: 0 } : GIFTS[p.on]);
+export const facesOf = (p: Pick<Poster, "on">) => (p.on === "poster" ? null : GIFTS[p.on].around) ?? { front: 0.5, back: 0, turn: 360 };
+/** Does the drawing go all around, with the horizon along the bottom? */
+export const goesAround = (on: ProductKey) => on !== "poster" && GIFTS[on].around !== null;
+
+/** The faces that are printed, and what the printer calls each. What is not listed stays white. */
+export type Side = "front" | "inside" | "back";
+export function sidesOf(p: Pick<Poster, "on" | "note">): { side: Side; place: string }[] {
+  if (p.on !== "card") return [{ side: "front", place: "default" }];
+  // "inside2" is on the right when the card opens
+  return [{ side: "front", place: "front" }, ...(p.note ? [{ side: "inside" as const, place: "inside2" }] : []), { side: "back", place: "back" }];
+}
+/** What is drawn on the front: the message of a card is inside it. */
+export const frontOf = (p: Poster): Poster => (p.on === "card" && p.note ? { ...p, note: "" } : p);
 
 /** Rough width of a text in ems, on the generous side, to keep long ones inside the poster. */
 export const ems = (s: string) => [...s].reduce((n, ch) => n + (/[ .,'’:;!|iljtfrI()-]/.test(ch) ? 0.34 : /[mwMW@%—]/.test(ch) ? 0.92 : /[A-Z0-9]/.test(ch) || ch > "\u2e80" ? 0.7 : 0.57), 0);
@@ -151,9 +174,9 @@ export function discOf(p: Thing & Pick<Poster, "design"> & Words) {
 
 /** The print file at 300 dots per inch, and the size of the sheet on the print page in CSS pixels (print-sheet.tsx). */
 export function printPixels(p: Thing) {
-  const { w, h } = thing(p);
+  const { w, h, drawn } = thing(p);
   // whole pixels, rounded up: A3 is then 0.2 mm larger than the paper, and no white hair shows at its edge
-  const css = (mm: number) => Math.ceil((mm / 25.4) * 96 - 0.01), dots = (mm: number) => Math.round((mm / 25.4) * 300);
+  const css = (mm: number) => Math.ceil((mm / 25.4) * 96 - 0.01), dots = (mm: number) => Math.round((mm / drawn / 25.4) * 300);
   return { w: dots(w), h: dots(h), css: { w: css(w), h: css(h) } };
 }
 
@@ -183,7 +206,12 @@ export function totalOf(lines: { poster: Thing & Pick<Poster, "frame">; qty: num
 /** "Star map mug: The night we met" */
 export const productName = (p: Pick<Poster, "on" | "title">) => `${p.on === "poster" ? "Star map poster" : GIFTS[p.on].name}${p.title ? `: ${p.title}` : ""}`;
 /** "12 × 18 in, atlas design, night colours, oak frame" */
-export const posterSpec = (p: Pick<Poster, "size" | "style" | "frame" | "design" | "on">) => p.on !== "poster" ? `${GIFTS[p.on].spec}, ${p.style === "night" ? "night sky" : "white sky"}` : `${SIZES[p.size].label}, ${DESIGNS[p.design].label.toLowerCase()} design, ${p.style} colours, ${p.frame === "none" ? "no frame" : `${FRAMES[p.frame].label.toLowerCase()} frame`}`;
+export function posterSpec(p: Pick<Poster, "size" | "style" | "frame" | "design" | "on" | "note">): string {
+  if (p.on === "mug") return `${GIFTS.mug.spec}, ${p.style === "night" ? "night sky" : "white sky"}`;
+  const look = `${DESIGNS[p.design].label.toLowerCase()} design, ${p.style} colours`;
+  if (p.on === "card") return `${GIFTS.card.spec}, ${look}, ${p.note ? "your message inside" : "blank inside"}`;
+  return `${SIZES[p.size].label}, ${look}, ${p.frame === "none" ? "no frame" : `${FRAMES[p.frame].label.toLowerCase()} frame`}`;
+}
 
 /** What the serif of the drawings can print, as hexadecimal code points: Latin, Vietnamese and Cyrillic. */
 const LETTERS = "20-7e a0-ac ae-b4 b6-17f 18f 192 197 1a0-1a1 1af-1b0 1cd-1dc 1e2-1e3 1e6-1eb 1f8-21b 232-233 237 244 251 259 261 268 289 2bb-2bc 2be-2bf 2c6-2c7 2ca-2cb 2da 2dc-2dd 400-45f 462-463 46a-46b 472-475 48a-4a5 4a8-4ff 510-513 51a-51d 524-529 52e-52f 1e0c-1e0f 1e20-1e21 1e24-1e25 1e2a-1e2b 1e30-1e31 1e36-1e3b 1e3e-1e4b 1e5a-1e63 1e6c-1e6f 1e80-1e85 1e8e-1e8f 1e92-1e93 1e97 1e9e 1ea0-1ef9 2010-2014 2018-201a 201c-201e 2020-2022 2026-2027 2030 2032-2033 2039-203a 2042-2044 20ab-20ac 2116 2122 2191 2193 2212";
@@ -199,7 +227,7 @@ export function unprintable(s: string): string {
   return [...new Set(parts.filter((x) => /[\p{L}\p{N}\p{P}\p{S}]/u.test(x) && !printable(x).trim()))].join(" ");
 }
 
-export const LIMITS = { title: 32, note: 70, place: 36, webb: 40 } as const;
+export const LIMITS = { title: 32, note: 70, place: 36, webb: 40, inside: 200 } as const;
 const FIRST = Date.UTC(1900, 0, 1), LAST = Date.UTC(2100, 0, 1);
 
 /** Returns a clean poster, or null if anything is off. Accepts anything: it runs on what strangers send. */
@@ -209,6 +237,11 @@ export function checkPoster(x: unknown): Poster | null {
   const num = (v: unknown, a: number, b: number) => typeof v === "number" && Number.isFinite(v) && v >= a && v <= b;
   // control characters out, spaces collapsed
   const text = (v: unknown, max: number) => (typeof v === "string" ? printable(v.replace(/[\u0000-\u001f\u007f\s]/g, " ")).replace(/ +/g, " ").trim().slice(0, max).trim() : "");
+  // the message inside a card keeps its lines, eight at most
+  const lines = (v: unknown, max: number) => {
+    const rows = typeof v === "string" ? v.slice(0, 1000).split(/\r\n?|\n/).map((l) => text(l, max)).join("\n").replace(/\n{3,}/g, "\n\n").trim().split("\n") : [];
+    return [...rows.slice(0, 7), ...(rows.length > 7 ? [rows.slice(7).filter(Boolean).join(" ")] : [])].join("\n").slice(0, max).trim();
+  };
   if (!num(p.t, FIRST, LAST) || !num(p.lat, -90, 90) || !num(p.lon, -180, 180)) return null;
   if (typeof p.size !== "string" || !Object.hasOwn(SIZES, p.size) || (p.style !== "night" && p.style !== "paper")) return null;
   if (typeof p.tz !== "string" || p.tz.length > 40) return null;
@@ -219,7 +252,7 @@ export function checkPoster(x: unknown): Poster | null {
   // codes of posters do not say so
   const on = p.on ?? "poster";
   if (on !== "poster" && !isGift(on)) return null;
-  const gift = on !== "poster";
+  const gift = on !== "poster", choice = designsOf(on);
   // carts from before may hold a frame that is not made in that size
   if (gift || !SIZES[p.size as SizeKey].framed) frame = "none";
   try {
@@ -229,8 +262,8 @@ export function checkPoster(x: unknown): Poster | null {
   }
   return {
     t: Math.round((p.t as number) / 60_000) * 60_000, tz: p.tz, lat: p.lat as number, lon: p.lon as number,
-    place: text(p.place, LIMITS.place), title: text(p.title, LIMITS.title), note: gift ? "" : text(p.note, LIMITS.note),
-    style: p.style, size: gift ? "12x18" : (p.size as SizeKey), names: p.names === true, webb: gift ? "" : text(p.webb, LIMITS.webb), frame: frame as FrameKey, design: gift ? "simple" : (design as DesignKey), on,
+    place: text(p.place, LIMITS.place), title: text(p.title, LIMITS.title), note: on === "card" ? lines(p.note, LIMITS.inside) : gift ? "" : text(p.note, LIMITS.note),
+    style: p.style, size: gift ? "12x18" : (p.size as SizeKey), names: p.names === true, webb: gift ? "" : text(p.webb, LIMITS.webb), frame: frame as FrameKey, design: choice.includes(design as DesignKey) ? (design as DesignKey) : (choice[0] ?? "simple"), on,
   };
 }
 
@@ -251,8 +284,8 @@ export function decodePoster(code: string): Poster | null {
     return null;
   }
 }
-/** Longest code that still fits a Stripe field together with the rest of the print link. */
-export const MAX_CODE = 390;
+/** Longest code that still fits a Stripe field after the number of copies (order-line.ts). */
+export const MAX_CODE = 480;
 
 export const money = (cents: number) => new Intl.NumberFormat("en-CA", { style: "currency", currency: CURRENCY.toUpperCase(), currencyDisplay: "code" }).format(cents / 100);
 

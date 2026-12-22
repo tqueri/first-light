@@ -9,11 +9,12 @@ import { Room } from "@/components/poster/room";
 import { FRAMES, GIFTS, money, PROMISE, SECOND, SELLER, SHIPPING, SIZES } from "@/lib/poster";
 import met from "../../../public/images/posters/met.webp";
 import wedding from "../../../public/images/posters/wedding.webp";
+import card from "../../../public/images/products/card-birthday.webp";
 import mug from "../../../public/images/products/mug-met.webp";
 
 export const metadata: Metadata = {
   title: "Shop",
-  description: "The real sky over your place at your moment, printed on a framed poster, a print or a mug.",
+  description: "The real sky over your place at your moment, printed on a framed poster, a print, a mug or a card.",
 };
 
 const HEAD = `${serif.variable} font-[family-name:var(--font-poster)] font-medium leading-[1.02] tracking-[-0.01em]`;
@@ -26,8 +27,8 @@ const PRODUCTS: { href: string; name: string; text: string; price: number; pictu
     href: "/poster", name: "Framed poster", price: framed,
     text: "12 × 18 in, in a black, oak or white wooden frame. What you need to hang it comes with it.",
     picture: (
-      <Room room="living" priority sizes="(min-width: 1024px) 45vw, 130vw" className={`${PICTURE} [--zoom:1.35]`}>
-        <Framed size="12x18" frame="black"><Image src={met} placeholder="blur" preload sizes="(min-width: 1024px) 260px, 50vw" alt="Framed star map poster titled The night we met, on a green wall" className="block h-full w-full" /></Framed>
+      <Room room="living" priority sizes="(min-width: 1024px) 40vw, 90vw" className={`${PICTURE} [--zoom:1.35]`}>
+        <Framed size="12x18" frame="black"><Image src={met} placeholder="blur" preload sizes="(min-width: 1024px) 220px, 30vw" alt="Framed star map poster titled The night we met, on a green wall" className="block h-full w-full" /></Framed>
       </Room>
     ),
   },
@@ -35,15 +36,20 @@ const PRODUCTS: { href: string; name: string; text: string; price: number; pictu
     href: "/poster?frame=none", name: "Poster", price: SIZES["12x18"].price,
     text: "Without a frame, 12 × 18 in or A3, on thick matte paper.",
     picture: (
-      <Room room="bedroom" sizes="(min-width: 1024px) 45vw, 90vw" className={`${PICTURE} [--zoom:1.35]`}>
-        <Framed size="12x18" frame="none"><Image src={wedding} placeholder="blur" sizes="(min-width: 1024px) 260px, 30vw" alt="Star map poster titled We said yes, without a frame" className="block h-full w-full" /></Framed>
+      <Room room="bedroom" sizes="(min-width: 1024px) 40vw, 90vw" className={`${PICTURE} [--zoom:1.35]`}>
+        <Framed size="12x18" frame="none"><Image src={wedding} placeholder="blur" sizes="(min-width: 1024px) 220px, 30vw" alt="Star map poster titled We said yes, without a frame" className="block h-full w-full" /></Framed>
       </Room>
     ),
   },
   {
     href: "/poster?on=mug", name: GIFTS.mug.label, price: GIFTS.mug.price,
     text: "Ceramic, 11 oz. The whole horizon of your night goes around it.",
-    picture: <span className={PICTURE}><Image src={mug} fill placeholder="blur" sizes="(min-width: 1024px) 32vw, 50vw" alt="Mug with a night sky over a forest, titled The night we met" className="object-cover" /></span>,
+    picture: <span className={PICTURE}><Image src={mug} fill placeholder="blur" sizes="(min-width: 1024px) 25vw, 50vw" alt="Mug with a night sky over a forest, titled The night we met" className="object-cover" /></span>,
+  },
+  {
+    href: "/poster?on=card", name: GIFTS.card.label, price: GIFTS.card.price,
+    text: "4 × 6 in, with its envelope. The sky they were born under in front, your words inside.",
+    picture: <span className={PICTURE}><Image src={card} fill placeholder="blur" sizes="(min-width: 1024px) 25vw, 50vw" alt="Folded card with a star map, titled Happy birthday Emma, standing on its envelope" className="object-cover" /></span>,
   },
 ];
 
@@ -60,9 +66,9 @@ export default function ShopPage() {
       <h1 className={`${HEAD} max-w-[18ch] text-balance text-[clamp(2.7rem,5vw,5rem)]`}>Your sky, on the wall or in your hands</h1>
       <p className="mt-5 max-w-[52ch] text-[17px] leading-relaxed text-fg-2">Pick a date and a place. We draw the real sky of that minute, every star where it was, and print it for you.</p>
 
-      <ul className="mt-12 grid grid-cols-2 gap-x-4 gap-y-10 lg:grid-cols-3 lg:gap-x-6">
+      <ul className="mt-12 grid grid-cols-2 gap-x-4 gap-y-10 lg:grid-cols-4 lg:gap-x-5">
         {PRODUCTS.map((p) => (
-          <li key={p.href} data-stage className="first:col-span-2 lg:first:col-span-1">
+          <li key={p.href} data-stage>
             <Link href={p.href} className="group block">
               {p.picture}
               <span className="mt-4 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">

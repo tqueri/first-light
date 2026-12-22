@@ -17,7 +17,7 @@ export function SiteFooter() {
             NASA, ESA, CSA or STScI.
           </p>
           <p className="mt-4 max-w-sm text-sm leading-relaxed text-muted">
-            Posters and mugs are sold and printed by {SELLER}. Questions:{" "}
+            Posters, mugs and cards are sold and printed by {SELLER}. Questions:{" "}
             <a href={`mailto:${CONTACT}`} className="link-underline text-fg-2 hover:text-fg">{CONTACT}</a>
           </p>
         </div>

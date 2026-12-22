@@ -6,7 +6,8 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { areaOf, discOf, discStyle, posterDate, type Poster } from "@/lib/poster";
+import { areaOf, discOf, discStyle, frontOf, goesAround, posterDate, type Poster, type Side } from "@/lib/poster";
+import { CardPage } from "./card-pages";
 import { serif, signs } from "./fonts";
 import { spread } from "./poster-round";
 import { PosterSvg } from "./poster-svg";
@@ -129,21 +130,22 @@ function watermark(g: CanvasRenderingContext2D, W: number, H: number, dark: bool
 }
 /** The two grounds of a drawing, at `k` pixels per mm, and whether each is dark: the marks have to show on both, and the sky may be a dark one on light paper or the reverse. */
 function grounds(p: Poster, k: number, W: number, H: number): [Path2D, boolean][] {
-  const all = new Path2D(), part = new Path2D(), poster = p.on === "poster";
-  if (poster) {
+  const all = new Path2D(), part = new Path2D(), disc = !goesAround(p.on);
+  if (disc) {
     const { R, cx, cy } = discOf(p);
     part.arc(cx * k, cy * k, R * k, 0, 2 * Math.PI);
   } else part.rect(0, spread(p).ground * k, W, H);
   all.rect(0, 0, W, H);
   all.addPath(part);
-  return [[all, p.style === "night"], [part, poster ? discStyle(p) === "night" : true]];
+  return [[all, p.style === "night"], [part, disc ? discStyle(p) === "night" : true]];
 }
 
 /**
  * Draws `poster` off the page, `px` pixels wide, and hands every new version to `show` with the marks on it. What this
- * returns has to be rendered somewhere. `plain` leaves the marks out: for the shop's own pictures only.
+ * returns has to be rendered somewhere. `plain` leaves the marks out: for the shop's own pictures, and for the `side`s of
+ * a card that only hold words.
  */
-export function useDrawing(poster: Poster, px: number, show: (art: HTMLCanvasElement) => void, plain = false): ReactNode {
+export function useDrawing(poster: Poster, px: number, show: (art: HTMLCanvasElement) => void, plain = false, side: Side = "front"): ReactNode {
   const [off] = useState(() => document.createElement("div"));
   useEffect(() => {
     const { w, h } = areaOf(poster), H = Math.round((px * h) / w);
@@ -154,11 +156,11 @@ export function useDrawing(poster: Poster, px: number, show: (art: HTMLCanvasEle
       try {
         const c = await picture(svg, px, H), g = c.getContext("2d")!;
         if (!live) return;
-        for (const [area, dark] of plain ? [] : grounds(poster, px / w, px, H)) {
+        for (const [area, dark] of plain || side !== "front" ? [] : grounds(frontOf(poster), px / w, px, H)) {
           g.save();
           g.clip(area, "evenodd");
           // the shine of a mug makes them stand out more
-          watermark(g, px, H, dark, poster.on === "poster" ? 1 : 0.7);
+          watermark(g, px, H, dark, goesAround(poster.on) ? 0.7 : 1);
           g.restore();
         }
         show(c);
@@ -178,8 +180,8 @@ export function useDrawing(poster: Poster, px: number, show: (art: HTMLCanvasEle
       clearTimeout(timer);
       watch.disconnect();
     };
-  }, [off, poster, px, show, plain]);
-  return createPortal(<PosterSvg poster={poster} />, off);
+  }, [off, poster, px, show, plain, side]);
+  return createPortal(side === "front" ? <PosterSvg poster={poster} /> : <CardPage poster={poster} side={side} />, off);
 }
 
 export const previewText = (p: Poster) => `Preview: ${p.title ? `${p.title}. ` : ""}The sky over ${p.place} on ${posterDate(p)}`;

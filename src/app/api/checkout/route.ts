@@ -35,7 +35,9 @@ export async function POST(req: Request) {
     cart.push({ poster: p, qty: qty as number });
     metadata[`line_${i + 1}`] = packLine(qty as number, code);
     metadata[`poster_${i + 1}`] = `${qty} × ${posterSpec(p)}`;
-    metadata[`poster_${i + 1}_print`] = `${SITE_URL}/poster/print?p=${code}&s=${signPoster(code)}`;
+    // Stripe refuses a field of more than 500 characters. The link is only for people: the printer gets its files from the line above
+    const link = `${SITE_URL}/poster/print?p=${code}&s=${signPoster(code)}`;
+    if (link.length <= 500) metadata[`poster_${i + 1}_print`] = link;
   }
 
   const total = totalOf(cart);
