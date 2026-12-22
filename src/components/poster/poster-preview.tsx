@@ -17,10 +17,11 @@ import { PosterSvg } from "./poster-svg";
  * family of letters; only those that `text` needs are loaded, besides the basic Latin ones.
  */
 type Face = { name: string; style: string; url: string; range: [number, number][] };
-const known: Face[] = [];
+let known: Face[] = [];
 const files = new Map<string, Promise<string>>();
 function findFaces(): Face[] {
   if (known.length) return known;
+  const found: Face[] = [];
   const first = (list: string) => list.split(",")[0].replace(/["']/g, "").trim();
   const wanted = new Map([[first(getComputedStyle(document.documentElement).getPropertyValue("--font-geist")), "PosterFont"], [first(serif.style.fontFamily), "PosterSerif"], [first(signs.style.fontFamily), "PosterSigns"]]);
   for (const sheet of document.styleSheets) {
@@ -35,10 +36,12 @@ function findFaces(): Face[] {
       const url = name && /url\(["']?([^"')]+)/.exec(r.style.getPropertyValue("src"))?.[1];
       if (!name || !url) continue;
       const range = Array.from((r.style.getPropertyValue("unicode-range") || "U+0-10FFFF").matchAll(/U\+([0-9a-f]+)(?:-([0-9a-f]+))?/gi), ([, a, b]): [number, number] => [parseInt(a, 16), parseInt(b ?? a, 16)]);
-      known.push({ name, style: r.style.getPropertyValue("font-style") || "normal", url: new URL(url, sheet.href ?? location.href).href, range });
+      found.push({ name, style: r.style.getPropertyValue("font-style") || "normal", url: new URL(url, sheet.href ?? location.href).href, range });
     }
   }
-  return known;
+  // a stylesheet may still be on its way: then look again next time
+  if (new Set(found.map((f) => f.name)).size === wanted.size) known = found;
+  return found;
 }
 function loadFace({ name, style, url }: Face): Promise<string> {
   const done = files.get(url);
@@ -57,10 +60,58 @@ function loadFace({ name, style, url }: Face): Promise<string> {
   job.catch(() => files.delete(url));
   return job;
 }
-async function loadFaces(text: string): Promise<string> {
-  const codes = [...new Set(`A${text}`)].map((c) => c.codePointAt(0)!);
-  const needed = findFaces().filter((f) => f.range.some(([a, b]) => codes.some((c) => c >= a && c <= b)));
-  return (await Promise.all(needed.map((f) => loadFace(f).catch(() => "")))).join("");
+/** The rules, and one letter in each of the typefaces they bring. */
+async function loadFaces(text: string): Promise<{ rules: string; letters: string[] }> {
+  const all = [...new Set(`A${text}`)].filter((c) => /[\p{L}\p{N}\p{S}]/u.test(c));
+  const needed = findFaces().flatMap((f) => {
+    const letter = all.find((c) => f.range.some(([a, b]) => c.codePointAt(0)! >= a && c.codePointAt(0)! <= b));
+    return letter ? [{ f, letter }] : [];
+  });
+  const made = await Promise.all(needed.map(({ f }) => loadFace(f).catch(() => "")));
+  return { rules: made.join(""), letters: needed.flatMap(({ f, letter }, i) => (made[i] ? [`font-family="${f.name}" font-style="${f.style}">${letter.replace(/[<>&]/, "A")}`] : [])) };
+}
+
+/**
+ * A drawing as a picture, `px` pixels wide. A browser may call it ready before the typefaces inside it are, and then draws
+ * it without a single word. So one letter in each of them stands in a strip under the drawing, and it is drawn again until
+ * all of them are there.
+ */
+const CELL = 24;
+async function picture(svg: SVGSVGElement, px: number, H: number): Promise<HTMLCanvasElement> {
+  // small pictures are drawn larger first, or the thin lines would vanish
+  const over = px < 1200 ? 2 : 1, W2 = px * over, H2 = H * over, cell = CELL / over, { rules, letters } = await loadFaces(svg.textContent ?? "");
+  let s = new XMLSerializer().serializeToString(svg).replaceAll("var(--font-geist)", "PosterFont").replaceAll("var(--font-poster)", "PosterSerif").replaceAll("var(--font-signs)", "PosterSigns");
+  s = s.replace(/<svg /, `<svg width="${W2}" height="${H2}" `);
+  s = `<svg xmlns="http://www.w3.org/2000/svg" width="${W2}" height="${H2 + CELL}"><style>${rules}</style>${s}${letters.map((l, i) => `<text x="${i * CELL + 2}" y="${H2 + 18}" font-size="18" font-weight="500" ${l}</text>`).join("")}</svg>`;
+  const url = URL.createObjectURL(new Blob([s], { type: "image/svg+xml" })), c = document.createElement("canvas"), g = c.getContext("2d")!;
+  c.width = px;
+  c.height = H + cell;
+  g.imageSmoothingQuality = "high";
+  const written = () => {
+    try {
+      return letters.every((_, i) => g.getImageData(i * cell, H, cell, cell).data.some((v, k) => k % 4 === 3 && v > 60));
+    } catch {
+      return true; // this browser does not let us look
+    }
+  };
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    for (let i = 0; i < 40; i++) {
+      g.clearRect(0, 0, px, c.height);
+      g.drawImage(img, 0, 0, px, c.height);
+      if (written()) break;
+      await new Promise((r) => setTimeout(r, 40 + 10 * i));
+    }
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+  const out = document.createElement("canvas");
+  out.width = px;
+  out.height = H;
+  out.getContext("2d")!.drawImage(c, 0, 0);
+  return out;
 }
 
 function watermark(g: CanvasRenderingContext2D, W: number, H: number, dark: boolean, faint: number) {
@@ -95,27 +146,14 @@ function grounds(p: Poster, k: number, W: number, H: number): [Path2D, boolean][
 export function useDrawing(poster: Poster, px: number, show: (art: HTMLCanvasElement) => void, plain = false): ReactNode {
   const [off] = useState(() => document.createElement("div"));
   useEffect(() => {
-    const { w, h } = areaOf(poster), H = Math.round((px * h) / w), over = px < 1200 ? 2 : 1;
+    const { w, h } = areaOf(poster), H = Math.round((px * h) / w);
     let live = true, timer = 0;
     const paint = async () => {
       const svg = off.querySelector("svg");
       if (!svg) return;
-      const face = await loadFaces(svg.textContent ?? "");
-      let s = new XMLSerializer().serializeToString(svg).replaceAll("var(--font-geist)", "PosterFont").replaceAll("var(--font-poster)", "PosterSerif").replaceAll("var(--font-signs)", "PosterSigns");
-      s = s.replace(/<svg /, `<svg width="${px * over}" height="${H * over}" `);
-      if (face) s = s.replace(/(<svg[^>]*>)/, (tag) => `${tag}<style>${face}</style>`);
-      const url = URL.createObjectURL(new Blob([s], { type: "image/svg+xml" }));
       try {
-        const img = new Image();
-        img.src = url;
-        await img.decode();
+        const c = await picture(svg, px, H), g = c.getContext("2d")!;
         if (!live) return;
-        const c = document.createElement("canvas");
-        c.width = px;
-        c.height = H;
-        const g = c.getContext("2d")!;
-        g.imageSmoothingQuality = "high";
-        g.drawImage(img, 0, 0, px, H);
         for (const [area, dark] of plain ? [] : grounds(poster, px / w, px, H)) {
           g.save();
           g.clip(area, "evenodd");
@@ -126,8 +164,6 @@ export function useDrawing(poster: Poster, px: number, show: (art: HTMLCanvasEle
         show(c);
       } catch {
         // a newer version is on its way, or the browser refused this one: the last picture stays
-      } finally {
-        URL.revokeObjectURL(url);
       }
     };
     const soon = () => {
