@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
 import { EmptyCart } from "@/components/poster/client-only";
-import { SELLER } from "@/lib/poster";
+import { CONTACT, PROMISE, SELLER } from "@/lib/poster";
 import { stripe } from "@/lib/stripe";
 
 export const metadata: Metadata = { title: "Your order", robots: { index: false } };
@@ -37,9 +37,10 @@ async function Result({ searchParams }: { searchParams: SP }) {
       <h1 className="display max-w-[16ch] text-[clamp(2.2rem,4.4vw,4.2rem)]">{ok ? "Thank you. Your sky is on its way to the printer." : "We could not confirm this payment."}</h1>
       <p className="mt-8 max-w-[56ch] leading-relaxed text-fg-2">
         {ok
-          ? `${SELLER} prints each poster by hand after the order comes in, then ships it to the address you gave.`
+          ? `${PROMISE.time} by ${SELLER}, to the address you gave. ${PROMISE.replace}.`
           : "If you finished paying, the order is safe with Stripe. If you did not, nothing was charged and your cart is still there."}
       </p>
+      <p className="mt-4 text-fg-2">Anything to ask or change? Write to <a href={`mailto:${CONTACT}`} className="text-fg underline decoration-line-2 underline-offset-4 hover:text-gold">{CONTACT}</a>.</p>
       <Link href={ok ? "/tonight" : "/cart"} className="mt-10 inline-flex h-12 items-center rounded-full bg-fg px-7 text-sm font-medium text-ink transition hover:bg-gold">
         {ok ? "See the sky tonight" : "Back to your cart"}
       </Link>

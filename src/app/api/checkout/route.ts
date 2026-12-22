@@ -1,5 +1,5 @@
 import type Stripe from "stripe";
-import { CURRENCY, decodePoster, MAX_CODE, MAX_LINES, MAX_QTY, posterDate, SHIPPING, SIZES } from "@/lib/poster";
+import { CURRENCY, decodePoster, MAX_CODE, MAX_LINES, MAX_QTY, posterDate, posterPrice, posterSpec, SHIPPING, shippingFor, type Poster } from "@/lib/poster";
 import { signPoster } from "@/lib/poster-sign";
 import { SITE_URL } from "@/lib/site";
 import { stripe } from "@/lib/stripe";
@@ -26,26 +26,28 @@ export async function POST(req: Request) {
 
   const items: Stripe.Checkout.SessionCreateParams.LineItem[] = [];
   const metadata: Record<string, string> = {};
+  const posters: Poster[] = [];
   for (const [i, l] of lines.entries()) {
     const code: unknown = l?.code, qty: unknown = l?.qty;
     const p = typeof code === "string" && code.length <= MAX_CODE ? decodePoster(code) : null;
     if (!p || typeof code !== "string" || !Number.isInteger(qty) || (qty as number) < 1 || (qty as number) > MAX_QTY) return fail("One of the posters could not be read. Remove it and make it again.", 400);
-    const size = SIZES[p.size];
+    posters.push(p);
     items.push({
       quantity: qty as number,
       price_data: {
         currency: CURRENCY,
-        unit_amount: size.price,
+        unit_amount: posterPrice(p),
         product_data: {
           name: `Star map poster${p.title ? `: ${p.title}` : ""}`,
-          description: `${p.place}, ${posterDate(p)}. ${size.label}, ${p.style} colours.`,
+          description: `${p.place}, ${posterDate(p)}. ${posterSpec(p)}.`,
         },
       },
     });
-    metadata[`poster_${i + 1}`] = `${qty} × ${size.label}, ${p.style}`;
+    metadata[`poster_${i + 1}`] = `${qty} × ${posterSpec(p)}`;
     metadata[`poster_${i + 1}_print`] = `${SITE_URL}/poster/print?p=${code}&s=${signPoster(code)}`;
   }
 
+  const shipping = shippingFor(posters);
   // the visitor comes back to the address they came from; print links always use the public one
   const origin = new URL(req.url).origin;
   try {
@@ -53,7 +55,7 @@ export async function POST(req: Request) {
       mode: "payment",
       line_items: items,
       shipping_address_collection: { allowed_countries: [...SHIPPING.countries] },
-      shipping_options: [{ shipping_rate_data: { type: "fixed_amount", display_name: SHIPPING.label, fixed_amount: { amount: SHIPPING.price, currency: CURRENCY } } }],
+      shipping_options: [{ shipping_rate_data: { type: "fixed_amount", display_name: shipping.label, fixed_amount: { amount: shipping.price, currency: CURRENCY } } }],
       payment_intent_data: { description: "deepframe star map posters", metadata },
       metadata,
       success_url: `${origin}/poster/thanks?session_id={CHECKOUT_SESSION_ID}`,

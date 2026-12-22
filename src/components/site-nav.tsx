@@ -1,26 +1,23 @@
 "use client";
 
 import clsx from "clsx";
+import { ChevronDown, ShoppingBag } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
-import { NAV } from "@/lib/nav";
+import { useEffect, useRef, useState } from "react";
+import { MENU, POSTERS } from "@/lib/nav";
 import { MirrorLogo } from "./mirror-logo";
+import { useCart } from "./poster/cart";
 
-function MissionClock() {
-  const [now, setNow] = useState<Date | null>(null);
-  useEffect(() => {
-    const tick = () => setNow(new Date());
-    tick();
-    const id = setInterval(tick, 1000);
-    return () => clearInterval(id);
-  }, []);
-  if (!now) return <span className="w-[150px]" />;
-  const mjd = now.getTime() / 86_400_000 + 40_587;
+const isAt = (pathname: string, href: string) => pathname === href || pathname.startsWith(href + "/");
+
+function CartLink() {
+  const count = useCart().reduce((n, l) => n + l.qty, 0);
   return (
-    <span className="tabular-nums">
-      UTC {now.toISOString().slice(11, 19)} <span className="text-dim">·</span> MJD {mjd.toFixed(3)}
-    </span>
+    <Link href="/cart" aria-label={count ? `Cart, ${count} ${count === 1 ? "poster" : "posters"}` : "Cart, empty"} className="relative flex h-10 w-10 items-center justify-center rounded-full text-fg-2 transition hover:text-fg">
+      <ShoppingBag className="h-5 w-5" strokeWidth={1.6} aria-hidden />
+      {count > 0 && <span className="absolute right-0 top-0 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-gold px-1 text-[11px] font-medium tabular-nums text-ink">{count}</span>}
+    </Link>
   );
 }
 
@@ -30,6 +27,23 @@ export function SiteNav() {
   // The menu belongs to the page it was opened on, so navigating closes it without an effect.
   const [openOn, setOpenOn] = useState<string | null>(null);
   const open = openOn === pathname;
+  // the same for the groups of the wide menu
+  const [group, setGroup] = useState<{ on: string; label: string } | null>(null);
+  const shown = group?.on === pathname ? group.label : null;
+  const bar = useRef<HTMLUListElement>(null);
+
+  useEffect(() => {
+    if (!shown) return;
+    const away = (e: Event) => {
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !bar.current?.contains(e.target as Node)) setGroup(null);
+    };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", away);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("keydown", away);
+    };
+  }, [shown]);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 24);
@@ -55,59 +69,81 @@ export function SiteNav() {
           <span className="font-mono text-[12px] tracking-[0.32em] text-fg">DEEPFRAME</span>
         </Link>
 
-        <ul className="hidden items-center gap-1 lg:flex">
-          {NAV.map((item, i) => {
-            const active = pathname === item.href || pathname.startsWith(item.href + "/");
+        <ul ref={bar} className="hidden items-center gap-1 lg:flex">
+          {[POSTERS, ...MENU.direct].map((item) => {
+            const active = isAt(pathname, item.href);
             return (
               <li key={item.href}>
-                <Link
-                  href={item.href}
-                  className={clsx(
-                    "group relative flex items-baseline gap-1.5 rounded-full px-2 py-1.5 text-[13px] xl:px-3 transition-colors",
-                    active ? "text-fg" : "text-muted hover:text-fg",
-                  )}
-                >
-                  <span className="hidden font-mono text-[9px] text-dim group-hover:text-gold xl:inline">
-                    {String(i + 1).padStart(2, "0")}
-                  </span>
+                <Link href={item.href} className={clsx("relative block rounded-full px-3.5 py-2 text-sm transition-colors", item === POSTERS ? "text-gold hover:text-fg" : active ? "text-fg" : "text-fg-2 hover:text-fg")}>
                   {item.label}
-                  {active && <span className="absolute inset-x-2 xl:inset-x-3 -bottom-[17px] h-px bg-gold" />}
+                  {active && <span className="absolute inset-x-3.5 -bottom-[14px] h-px bg-gold" />}
                 </Link>
+              </li>
+            );
+          })}
+          {MENU.groups.map((g) => {
+            const active = g.items.some((i) => isAt(pathname, i.href)), on = shown === g.label;
+            return (
+              <li key={g.label} className="relative">
+                <button type="button" aria-expanded={on} onClick={() => setGroup(on ? null : { on: pathname, label: g.label })} className={clsx("relative flex items-center gap-1.5 rounded-full px-3.5 py-2 text-sm transition-colors", active || on ? "text-fg" : "text-fg-2 hover:text-fg")}>
+                  {g.label}
+                  <ChevronDown className={clsx("h-3.5 w-3.5 transition-transform", on && "rotate-180")} aria-hidden />
+                  {active && <span className="absolute inset-x-3.5 -bottom-[14px] h-px bg-gold" />}
+                </button>
+                {on && (
+                  <ul className="absolute left-0 top-[calc(100%+16px)] w-[340px] rounded-md border border-line-2 bg-ink-2 p-2 shadow-[0_24px_60px_rgb(0_0_0/.6)]">
+                    {g.items.map((i) => (
+                      <li key={i.href}>
+                        <Link href={i.href} onClick={() => setGroup(null)} className="block rounded px-3.5 py-2.5 transition hover:bg-white/[.06]">
+                          <span className={clsx("block text-[15px]", isAt(pathname, i.href) ? "text-gold" : "text-fg")}>{i.label}</span>
+                          <span className="mt-0.5 block text-[13px] leading-snug text-muted">{i.blurb}</span>
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </li>
             );
           })}
         </ul>
 
-        <div className="ml-auto hidden font-mono text-[10.5px] tracking-[0.14em] text-muted min-[1360px]:block">
-          <MissionClock />
+        <div className="ml-auto flex items-center gap-2">
+          <CartLink />
+          <button
+            type="button"
+            onClick={() => setOpenOn(open ? null : pathname)}
+            className="flex h-9 w-9 flex-col items-center justify-center gap-1.5 rounded-full border border-line lg:hidden"
+            aria-label={open ? "Close menu" : "Open menu"}
+            aria-expanded={open}
+          >
+            <span className={clsx("h-px w-4 bg-fg transition", open && "translate-y-[3.5px] rotate-45")} />
+            <span className={clsx("h-px w-4 bg-fg transition", open && "-translate-y-[3.5px] -rotate-45")} />
+          </button>
         </div>
-
-        <button
-          type="button"
-          onClick={() => setOpenOn(open ? null : pathname)}
-          className="ml-auto flex h-9 w-9 flex-col items-center justify-center gap-1.5 rounded-full border border-line lg:hidden"
-          aria-label={open ? "Close menu" : "Open menu"}
-          aria-expanded={open}
-        >
-          <span className={clsx("h-px w-4 bg-fg transition", open && "translate-y-[3.5px] rotate-45")} />
-          <span className={clsx("h-px w-4 bg-fg transition", open && "-translate-y-[3.5px] -rotate-45")} />
-        </button>
       </nav>
 
       {open && (
         // the header is fixed, so a menu taller than the screen has to scroll by itself (dvh: without the browser's bars)
         <div className="max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain border-t border-line bg-ink/95 px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur-xl lg:hidden">
-          <ul className="flex flex-col">
-            {NAV.map((item, i) => (
+          <ul>
+            {[POSTERS, ...MENU.direct].map((item) => (
               <li key={item.href} className="border-b border-line">
-                <Link href={item.href} onClick={() => setOpenOn(null)} className="flex items-baseline gap-4 py-2.5">
-                  <span className="font-mono text-[10px] text-gold">{String(i + 1).padStart(2, "0")}</span>
-                  <span className="text-xl font-light tracking-tight">{item.label}</span>
-                  <span className="ml-auto hidden text-xs text-muted sm:block">{item.blurb}</span>
-                </Link>
+                <Link href={item.href} onClick={() => setOpenOn(null)} className={clsx("block py-3 text-2xl font-light tracking-tight", item === POSTERS && "text-gold")}>{item.label}</Link>
               </li>
             ))}
           </ul>
+          <div className="grid grid-cols-2 gap-x-6 pt-5">
+            {MENU.groups.map((g) => (
+              <div key={g.label}>
+                <p className="text-sm text-muted">{g.label}</p>
+                <ul className="mt-1">
+                  {g.items.map((i) => (
+                    <li key={i.href}><Link href={i.href} onClick={() => setOpenOn(null)} className="block py-2.5 text-[17px] text-fg">{i.label}</Link></li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </header>

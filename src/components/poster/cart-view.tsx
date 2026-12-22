@@ -2,10 +2,11 @@
 
 import { Minus, Plus } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
-import { decodePoster, MAX_QTY, money, posterDate, SELLER, SHIPPING, SIZES } from "@/lib/poster";
+import { useState, type CSSProperties } from "react";
+import { CONTACT, decodePoster, DESIGNS, FRAMES, MAX_QTY, money, posterDate, posterPrice, PROMISE, SELLER, SHIPPING, shippingFor, SIZES } from "@/lib/poster";
 import { setQty, useCart } from "./cart";
 import { PosterPreview } from "./poster-preview";
+import { Framed, outer, outside } from "./frame";
 
 export function CartView({ test }: { test: boolean }) {
   const cart = useCart();
@@ -15,7 +16,8 @@ export function CartView({ test }: { test: boolean }) {
     const poster = decodePoster(l.code);
     return poster ? [{ ...l, poster }] : [];
   });
-  const total = rows.reduce((n, r) => n + r.qty * SIZES[r.poster.size].price, 0);
+  const total = rows.reduce((n, r) => n + r.qty * posterPrice(r.poster), 0);
+  const shipping = shippingFor(rows.map((r) => r.poster));
 
   const checkout = async () => {
     setBusy(true);
@@ -45,11 +47,14 @@ export function CartView({ test }: { test: boolean }) {
       <ul>
         {rows.map(({ code, qty, poster: p }) => (
           <li key={code} className="flex gap-5 border-t border-line py-6 last:border-b md:gap-7">
-            <PosterPreview poster={p} px={256} className="h-auto w-24 shrink-0 self-start md:w-32" />
+            <div className="shrink-0 self-start [--w:6.5rem] md:[--w:8.5rem]" style={{ "--mm": `calc(var(--w) / ${outer(p.size, p.frame).w})` } as CSSProperties}>
+              <Framed size={p.size} frame={p.frame}><PosterPreview poster={p} px={256} className="block h-full w-full" /></Framed>
+            </div>
             <div className="min-w-0 flex-1">
               <p className="text-lg font-light">{p.title || "The sky on your date"}</p>
               <p className="mt-1 text-sm text-fg-2">{p.place}, {posterDate(p)}</p>
-              <p className="mt-1 text-sm text-muted">{SIZES[p.size].label}, {p.style === "night" ? "night" : "paper"} colours</p>
+              <p className="mt-1 text-sm text-muted">{SIZES[p.size].label}, {DESIGNS[p.design].label} design, {p.style === "night" ? "night" : "paper"} colours</p>
+              <p className="mt-1 text-sm text-muted">{p.frame === "none" ? "No frame" : `${FRAMES[p.frame].label} frame, about ${outside(p.size, p.frame).in.join(" × ")} in outside`}</p>
               <div className="mt-4 flex items-center gap-3">
                 <button type="button" className={step} aria-label={qty === 1 ? "Remove from cart" : "One fewer"} onClick={() => setQty(code, qty - 1)}><Minus className="h-3.5 w-3.5" /></button>
                 <span className="w-5 text-center tabular-nums" aria-label={`${qty} copies`}>{qty}</span>
@@ -57,7 +62,7 @@ export function CartView({ test }: { test: boolean }) {
                 <button type="button" className="ml-2 text-sm text-muted underline decoration-line-2 underline-offset-4 hover:text-fg" onClick={() => setQty(code, 0)}>Remove</button>
               </div>
             </div>
-            <p className="tabular-nums">{money(qty * SIZES[p.size].price)}</p>
+            <p className="tabular-nums">{money(qty * posterPrice(p))}</p>
           </li>
         ))}
       </ul>
@@ -65,8 +70,8 @@ export function CartView({ test }: { test: boolean }) {
       <aside className="lg:sticky lg:top-28 lg:self-start">
         <dl className="space-y-3 text-sm">
           <div className="flex justify-between text-fg-2"><dt>Posters</dt><dd className="tabular-nums">{money(total)}</dd></div>
-          <div className="flex justify-between text-fg-2"><dt>{SHIPPING.label}</dt><dd className="tabular-nums">{money(SHIPPING.price)}</dd></div>
-          <div className="flex justify-between border-t border-line pt-4 text-lg"><dt>Total</dt><dd className="tabular-nums">{money(total + SHIPPING.price)}</dd></div>
+          <div className="flex justify-between text-fg-2"><dt>{shipping.label}</dt><dd className="tabular-nums">{money(shipping.price)}</dd></div>
+          <div className="flex justify-between border-t border-line pt-4 text-lg"><dt>Total</dt><dd className="tabular-nums">{money(total + shipping.price)}</dd></div>
         </dl>
         <button type="button" disabled={busy} onClick={checkout} className="mt-7 h-12 w-full rounded-full bg-fg text-sm font-medium text-ink transition hover:bg-gold disabled:opacity-60">
           {busy ? "Opening Stripe…" : "Checkout with Stripe"}
@@ -74,8 +79,9 @@ export function CartView({ test }: { test: boolean }) {
         {test && <p className="mt-4 text-sm text-gold">Test mode: nobody is charged and nothing is printed.</p>}
         {error && <p role="alert" className="mt-4 text-sm text-ember">{error}</p>}
         <p className="mt-5 text-sm leading-relaxed text-muted">
-          Sold, printed and shipped by <span className="text-fg">{SELLER}</span>, the name you will see on the payment page.
+          {PROMISE.time} by <span className="text-fg">{SELLER}</span>, the name you will see on the payment page. {PROMISE.replace}.
           Ships to {SHIPPING.where}. Your card details go to Stripe, never to this site.
+          Questions? <a href={`mailto:${CONTACT}`} className="text-fg underline decoration-line-2 underline-offset-4 hover:text-gold">{CONTACT}</a>
         </p>
         <Link href="/poster" className="mt-5 inline-block text-sm text-fg-2 underline decoration-line-2 underline-offset-4 hover:text-gold">Make another poster</Link>
       </aside>

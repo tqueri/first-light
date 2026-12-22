@@ -7,6 +7,7 @@ import { CountUp, Reveal } from "@/components/reveal";
 import { Starfield } from "@/components/starfield";
 import { AGE_NOW_GYR, OBSERVABLE_RADIUS_GLY, lookbackGyr, RECORD_GALAXIES } from "@/lib/cosmology";
 import { BuiltStrip } from "@/components/built/built-strip";
+import { PosterBanner } from "@/components/poster/banner";
 import { getBuiltFeatured } from "@/lib/built";
 import { getLatestImages, getStats, instrumentOf } from "@/lib/data";
 import { getCoverageFinding, getSecrecyFinding, getSunFinding } from "@/lib/findings";
@@ -43,14 +44,15 @@ export default async function Home() {
 
   return (
     <>
+      <PosterBanner />
+
       {/* ───────────── HERO ───────────── */}
-      <section className="relative flex min-h-[100svh] flex-col overflow-hidden">
+      <section id="webb" className="relative flex scroll-mt-0 min-h-[100svh] flex-col overflow-hidden">
         <div className="absolute inset-0">
           <Image
             src={esaImage("weic2209a", "publicationjpg")}
             alt="Webb's First Deep Field: thousands of galaxies behind the galaxy cluster SMACS 0723, some stretched into arcs by gravitational lensing."
             fill
-            priority
             quality={85}
             sizes="100vw"
             className="animate-drift object-cover opacity-80"
@@ -62,9 +64,9 @@ export default async function Home() {
 
         <div className="relative mx-auto flex w-full max-w-[1600px] flex-1 flex-col justify-end px-5 pb-14 pt-32 md:px-8 md:pb-20">
           <p className="eyebrow animate-fade-up">James Webb Space Telescope · Public data explorer</p>
-          <h1 className="display mt-6 max-w-[15ch] animate-fade-up text-[clamp(3rem,8.4vw,9.5rem)] [animation-delay:150ms]">
+          <h2 className="display mt-6 max-w-[15ch] animate-fade-up text-[clamp(3rem,8.4vw,9.5rem)] [animation-delay:150ms]">
             Every point of light is a <span className="text-gradient-gold">galaxy</span>.
-          </h1>
+          </h2>
           <div className="mt-10 grid gap-10 md:grid-cols-12">
             <p className="max-w-xl animate-fade-up text-[17px] leading-relaxed text-fg-2 [animation-delay:350ms] md:col-span-6">
               This is Webb&apos;s First Deep Field: a patch of sky the size of a grain of sand held at arm&apos;s length.

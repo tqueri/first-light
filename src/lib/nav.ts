@@ -11,3 +11,15 @@ export const NAV = [
   { href: "/worlds", label: "Worlds", blurb: "Reading the air of alien planets" },
   { href: "/archive", label: "Archive", blurb: "Search the raw public archive" },
 ] as const;
+
+/** The menu bar: a few direct links, the rest in two groups. Everything in NAV has to appear in one of them. */
+type Href = (typeof NAV)[number]["href"];
+const pick = (...hrefs: Href[]) => hrefs.map((h) => NAV.find((n) => n.href === h)!);
+export const POSTERS = { href: "/poster", label: "Posters", blurb: "The sky on your date, printed and framed" } as const;
+export const MENU = {
+  direct: pick("/sky", "/tonight", "/gallery"),
+  groups: [
+    { label: "Learn", items: pick("/scale", "/atlas", "/deep-time", "/worlds") },
+    { label: "Webb data", items: pick("/replay", "/findings", "/lab", "/archive") },
+  ],
+};

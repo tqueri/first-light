@@ -73,6 +73,20 @@ body {
   color: #fff;
 }
 
+/* A glint running over the glass of a framed poster. */
+.glass-sweep {
+  background: linear-gradient(112deg, transparent 42%, rgb(255 255 255 / 0.05) 45%, rgb(255 255 255 / 0.34) 50%, rgb(255 255 255 / 0.05) 55%, transparent 58%);
+  transform: translateX(-70%);
+  animation: glass-sweep 1.5s cubic-bezier(0.4, 0, 0.2, 1) 0.15s both;
+}
+@keyframes glass-sweep {
+  from { transform: translateX(-70%); }
+  to { transform: translateX(70%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .glass-sweep { display: none; }
+}
+
 /* A page with a full-screen scene behind it (/scale): the scene sits between the root background and the page. */
 html:has([data-scale-backdrop]) body {
   background: transparent;
