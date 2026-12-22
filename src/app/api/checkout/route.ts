@@ -1,5 +1,5 @@
 import type Stripe from "stripe";
-import { CURRENCY, decodePoster, MAX_CODE, MAX_LINES, MAX_QTY, posterDate, posterPrice, posterSpec, SHIPPING, shippingFor, type Poster } from "@/lib/poster";
+import { CURRENCY, decodePoster, MAX_CODE, MAX_LINES, MAX_QTY, posterDate, posterSpec, SECOND, SHIPPING, totalOf, type Poster } from "@/lib/poster";
 import { packLine } from "@/lib/order-line";
 import { signPoster } from "@/lib/poster-sign";
 import { SITE_URL } from "@/lib/site";
@@ -33,23 +33,18 @@ export async function POST(req: Request) {
     const p = typeof code === "string" && code.length <= MAX_CODE ? decodePoster(code) : null;
     if (!p || typeof code !== "string" || !Number.isInteger(qty) || (qty as number) < 1 || (qty as number) > MAX_QTY) return fail("One of the posters could not be read. Remove it and make it again.", 400);
     cart.push({ poster: p, qty: qty as number });
-    items.push({
-      quantity: qty as number,
-      price_data: {
-        currency: CURRENCY,
-        unit_amount: posterPrice(p),
-        product_data: {
-          name: `Star map poster${p.title ? `: ${p.title}` : ""}`,
-          description: `${p.place}, ${posterDate(p)}. ${posterSpec(p)}.`,
-        },
-      },
-    });
     metadata[`line_${i + 1}`] = packLine(qty as number, code);
     metadata[`poster_${i + 1}`] = `${qty} × ${posterSpec(p)}`;
     metadata[`poster_${i + 1}_print`] = `${SITE_URL}/poster/print?p=${code}&s=${signPoster(code)}`;
   }
 
-  const shipping = shippingFor(cart);
+  const total = totalOf(cart);
+  total.rows.forEach((r, i) => {
+    const p = cart[i].poster, name = `Star map poster${p.title ? `: ${p.title}` : ""}`, description = `${p.place}, ${posterDate(p)}. ${posterSpec(p)}.`;
+    const add = (quantity: number, unit_amount: number, more = "") => quantity && items.push({ quantity, price_data: { currency: CURRENCY, unit_amount, product_data: { name, description: description + more } } });
+    add(r.qty - r.less, r.unit);
+    add(r.less, r.lessUnit, ` ${SECOND.label}.`);
+  });
   // the visitor comes back to the address they came from; print links always use the public one
   const origin = new URL(req.url).origin;
   try {
@@ -57,7 +52,7 @@ export async function POST(req: Request) {
       mode: "payment",
       line_items: items,
       shipping_address_collection: { allowed_countries: [...SHIPPING.countries] },
-      shipping_options: [{ shipping_rate_data: { type: "fixed_amount", display_name: shipping.label, fixed_amount: { amount: shipping.price, currency: CURRENCY } } }],
+      shipping_options: [{ shipping_rate_data: { type: "fixed_amount", display_name: total.delivery.label, fixed_amount: { amount: total.delivery.price, currency: CURRENCY } } }],
       payment_intent_data: { description: "deepframe star map posters", metadata },
       metadata,
       success_url: `${origin}/poster/thanks?session_id={CHECKOUT_SESSION_ID}`,

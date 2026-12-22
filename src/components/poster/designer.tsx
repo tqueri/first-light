@@ -6,7 +6,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { prettyTarget } from "@/lib/format";
-import { checkPoster, CONTACT, DESIGNS, encodePoster, FRAMES, LIMITS, MAX_CODE, money, posterPrice, PROMISE, SELLER, SHIPPING, SIZES, zonedTime, type DesignKey, type FrameKey, type Poster, type SizeKey, type StyleKey } from "@/lib/poster";
+import { checkPoster, CONTACT, DESIGNS, encodePoster, FRAMES, LIMITS, MAX_CODE, money, posterPrice, PROMISE, SECOND, SELLER, SHIPPING, SIZES, zonedTime, type DesignKey, type FrameKey, type Poster, type SizeKey, type StyleKey } from "@/lib/poster";
 import type { ReplayPayload } from "@/lib/replay-shared";
 import { CITIES } from "@/lib/tonight";
 import { addToCart, useCart } from "./cart";
@@ -84,7 +84,7 @@ export function PosterDesigner() {
   const [style, setStyle] = useState<StyleKey>("night");
   const [design, setDesign] = useState<DesignKey>("bold");
   const [size, setSize] = useState<SizeKey>("12x18");
-  const [frame, setFrame] = useState<FrameKey>("none");
+  const [frame, setFrame] = useState<FrameKey>("black");
   const [view, setView] = useState<View>(VIEWS[0]);
   const [names, setNames] = useState(true);
   const [webb, setWebb] = useState(true);
@@ -285,7 +285,8 @@ export function PosterDesigner() {
 
           <dl className="mt-8 space-y-4 border-t border-line pt-6 text-sm leading-relaxed">
             <div><dt className="text-fg">Made for you</dt><dd className="text-fg-2">{PROMISE.time} by {SELLER}. Please check the date and the words before you order.</dd></div>
-            <div><dt className="text-fg">Delivery</dt><dd className="text-fg-2">To {SHIPPING.where}. {money(SHIPPING.rolled)} per order, and free from {money(SHIPPING.freeFrom)}, so always free with a frame.</dd></div>
+            <div><dt className="text-fg">Delivery</dt><dd className="text-fg-2">To {SHIPPING.where}. {money(SHIPPING.price)} per order, and free from {money(SHIPPING.freeFrom)}, so always free with a frame. Prints and black frames come from Canada; oak and white frames come from the United States, so for an address in Canada customs may ask for taxes at the door.</dd></div>
+            <div><dt className="text-fg">One for each of you</dt><dd className="text-fg-2">{SECOND.label} in the same order.</dd></div>
             <div><dt className="text-fg">If something is wrong</dt><dd className="text-fg-2">{PROMISE.replace}.</dd></div>
             <div><dt className="text-fg">Payment</dt><dd className="text-fg-2">By card on Stripe&apos;s page. This site never sees your card number.</dd></div>
             <div><dt className="text-fg">Questions</dt><dd className="text-fg-2">Write to <a href={`mailto:${CONTACT}`} className="text-fg underline decoration-line-2 underline-offset-4 hover:text-gold">{CONTACT}</a>.</dd></div>

@@ -16,9 +16,9 @@ export const CURRENCY = "cad";
 
 /** Prices in cents. The server reads them from here; what the browser sends is never trusted. */
 export const SIZES = {
-  "12x18": { label: "12 × 18 in", w: 304.8, h: 457.2, price: 4500, framed: true },
+  "12x18": { label: "12 × 18 in", w: 304.8, h: 457.2, price: 5900, framed: true },
   // the printer has no frame of this size
-  a3: { label: "A3 (29.7 × 42 cm)", w: 297, h: 420, price: 4500, framed: false },
+  a3: { label: "A3 (29.7 × 42 cm)", w: 297, h: 420, price: 5900, framed: false },
 } as const;
 /**
  * Ways to draw the same sky: a title so large that it crosses the edge of the sky, a plate from an old star atlas, a sky
@@ -28,15 +28,16 @@ export const DESIGNS = { bold: { label: "Bold" }, atlas: { label: "Atlas" }, dom
 /** What a frame adds to the price. The poster is the same with or without one. */
 export const FRAMES = {
   none: { label: "No frame", price: 0 },
-  black: { label: "Black", price: 5500 },
-  oak: { label: "Oak", price: 5500 },
-  white: { label: "White", price: 5500 },
+  black: { label: "Black", price: 9000 },
+  oak: { label: "Oak", price: 9000 },
+  white: { label: "White", price: 9000 },
 } as const;
-/** One price per order, whatever is in it: that of the bulkiest thing. Free from a certain amount. */
+/** Every framed poster of an order after the first costs a quarter less. */
+export const SECOND = { off: 0.25, label: "25% off every framed poster after the first" } as const;
+/** One price per order, whatever is in it. Free from a certain amount, so always free with a frame. */
 export const SHIPPING = {
-  rolled: 1000,
-  framed: 1500,
-  freeFrom: 7500,
+  price: 1000,
+  freeFrom: 9500,
   countries: ["CA", "US"] as const,
   where: "Canada and the United States",
 };
@@ -141,11 +142,21 @@ export function variantOf(p: Pick<Poster, "size" | "frame">): number {
   if (!id) throw new Error(`the printer has no ${p.size} with frame ${p.frame}`);
   return id;
 }
-/** Delivery of a whole cart; `missing` is what still has to be added for it to be free. */
-export function shippingFor(lines: { poster: Pick<Poster, "size" | "frame">; qty: number }[]) {
-  const total = lines.reduce((n, l) => n + l.qty * posterPrice(l.poster), 0), missing = Math.max(0, SHIPPING.freeFrom - total);
-  if (!missing) return { label: "Free delivery", price: 0, missing };
-  return { label: "Delivery", price: lines.some((l) => l.poster.frame !== "none") ? SHIPPING.framed : SHIPPING.rolled, missing };
+export type Priced = { qty: number; unit: number; /** how many of them cost less, and what each of those costs */ less: number; lessUnit: number; amount: number };
+/**
+ * What a whole cart costs, the same sum for the cart page and for Stripe: each line, what the reduction takes off, and
+ * delivery. `missing` is what still has to be added for delivery to be free.
+ */
+export function totalOf(lines: { poster: Pick<Poster, "size" | "frame">; qty: number }[]) {
+  let first = true, list = 0;
+  const rows = lines.map(({ poster, qty }): Priced => {
+    const unit = posterPrice(poster), lessUnit = Math.round(unit * (1 - SECOND.off)), less = poster.frame === "none" ? 0 : first ? qty - 1 : qty;
+    if (poster.frame !== "none") first = false;
+    list += qty * unit;
+    return { qty, unit, less, lessUnit, amount: (qty - less) * unit + less * lessUnit };
+  });
+  const goods = rows.reduce((n, r) => n + r.amount, 0), missing = Math.max(0, SHIPPING.freeFrom - goods);
+  return { rows, list, goods, saved: list - goods, missing, delivery: missing ? { label: "Delivery", price: SHIPPING.price } : { label: "Free delivery", price: 0 } };
 }
 /** "12 × 18 in, atlas design, night colours, oak frame" */
 export const posterSpec = (p: Pick<Poster, "size" | "style" | "frame" | "design">) => `${SIZES[p.size].label}, ${DESIGNS[p.design].label.toLowerCase()} design, ${p.style} colours, ${p.frame === "none" ? "no frame" : `${FRAMES[p.frame].label.toLowerCase()} frame`}`;

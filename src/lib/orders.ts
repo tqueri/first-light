@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import type { Browser } from "puppeteer-core";
 import type Stripe from "stripe";
 import { unpackLines } from "@/lib/order-line";
-import { CONTACT, CURRENCY, posterPrice, posterSpec, SELLER, variantOf } from "@/lib/poster";
+import { CONTACT, CURRENCY, posterPrice, posterSpec, SELLER, totalOf, variantOf } from "@/lib/poster";
 import { openBrowser, printFile } from "@/lib/print-file";
 import { createOrder, findOrder, printfulReady, type NewOrder } from "@/lib/printful";
 import { stripe, stripeIsTest } from "@/lib/stripe";
@@ -64,7 +64,8 @@ async function send(client: Stripe, s: Stripe.Checkout.Session, origin: string, 
           email: s.customer_details?.email ?? undefined, phone: s.customer_details?.phone ?? undefined,
         },
         items,
-        retail_costs: { currency: CURRENCY.toUpperCase(), subtotal: dollars(s.amount_subtotal ?? 0), shipping: dollars(s.shipping_cost?.amount_total ?? 0), discount: dollars(s.total_details?.amount_discount ?? 0), tax: dollars(s.total_details?.amount_tax ?? 0) },
+        // the list prices of the lines above, and what our own reduction took off them
+        retail_costs: { currency: CURRENCY.toUpperCase(), subtotal: dollars(totalOf(lines).list), shipping: dollars(s.shipping_cost?.amount_total ?? 0), discount: dollars(Math.max(0, totalOf(lines).list - (s.amount_subtotal ?? 0)) + (s.total_details?.amount_discount ?? 0)), tax: dollars(s.total_details?.amount_tax ?? 0) },
         packing_slip: { email: CONTACT, store_name: SELLER, message: `Made for you by ${SELLER}. If anything is wrong, write to ${CONTACT} and we replace it for free.` },
       }, mayConfirm());
     }
