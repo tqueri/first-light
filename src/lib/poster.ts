@@ -69,6 +69,14 @@ export function discOf(p: Pick<Poster, "size" | "design">) {
   return p.design === "atlas" ? { R: w * 0.375, cx: w / 2, cy: w * 0.375 + 37 } : { R: w * 0.4, cx: w / 2, cy: w / 2 + 8 };
 }
 
+/** The print file at 300 dots per inch, and the size of the sheet on the print page in CSS pixels (print-sheet.tsx). */
+export function printPixels(p: Pick<Poster, "size">) {
+  const { w, h } = SIZES[p.size];
+  // whole pixels, rounded up: A3 is then 0.2 mm larger than the paper, and no white hair shows at its edge
+  const css = (mm: number) => Math.ceil((mm / 25.4) * 96 - 0.01), dots = (mm: number) => Math.round((mm / 25.4) * 300);
+  return { w: dots(w), h: dots(h), css: { w: css(w), h: css(h) } };
+}
+
 export const posterPrice = (p: Pick<Poster, "size" | "frame">) => SIZES[p.size].price + FRAMES[p.frame].price;
 /** One parcel per order: a single framed poster makes the whole order a boxed one. */
 export const shippingFor = (posters: Pick<Poster, "frame">[]) => (posters.some((p) => p.frame !== "none") ? SHIPPING.framed : SHIPPING.rolled);

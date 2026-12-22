@@ -1,16 +1,14 @@
 "use client";
 
 import { useCallback, useState } from "react";
-import { posterDate, posterSpec, SIZES, type Poster } from "@/lib/poster";
+import { posterDate, posterSpec, printPixels, SIZES, type Poster } from "@/lib/poster";
 import { PosterSvg } from "./poster-svg";
 
 /** One poster at its real size, alone on the page when printed. */
 export function PrintSheet({ poster }: { poster: Poster }) {
   const [ready, setReady] = useState(false);
-  const { w, h, label } = SIZES[poster.size];
-  // the browser makes pages of whole pixels (1/96 in): A3 rounded up is 0.2 mm larger, and the poster grows to cover it,
-  // or a white hair would show at the edge
-  const px = (mm: number) => Math.ceil((mm / 25.4) * 96 - 0.01), pw = px(w), ph = px(h);
+  const { label } = SIZES[poster.size];
+  const { w: pw, h: ph } = printPixels(poster).css;
   const page = poster.style === "night" ? "#070a14" : "#fbf8f1";
   const done = useCallback(() => {
     document.fonts.ready.then(() => setReady(true));
