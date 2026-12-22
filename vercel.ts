@@ -12,5 +12,7 @@ export const config: VercelConfig = {
   crons: [
     { path: "/api/cron/refresh", schedule: "30 6 * * *" },
     { path: "/api/cron/roman", schedule: "15 7 * * *" },
+    // Paid poster orders the thank-you page did not manage to send to the printer (src/lib/orders.ts).
+    { path: "/api/cron/orders", schedule: "*/15 * * * *" },
   ],
 };

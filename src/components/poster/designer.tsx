@@ -228,7 +228,7 @@ export function PosterDesigner() {
             {group("Frame", (
               <div className="grid grid-cols-4 gap-2.5">
                 {(Object.keys(FRAMES) as FrameKey[]).map((k) => (
-                  <button key={k} type="button" aria-pressed={frame === k} onClick={() => setFrame(k)} className={clsx(option(frame === k), "p-2")}>
+                  <button key={k} type="button" aria-pressed={frame === k} onClick={() => { setFrame(k); if (k !== "none" && !SIZES[size].framed) setSize("12x18"); }} className={clsx(option(frame === k), "p-2")}>
                     <span className="relative block aspect-square w-full overflow-hidden rounded-[3px] bg-[#d9d1c3]">
                       <span className="absolute bottom-0 left-[22%] right-0 top-[22%] shadow-[0_0_10px_rgb(0_0_0/.45)]">
                         <span className={clsx("absolute inset-0", style === "night" ? "bg-[#0b1022]" : "bg-[#fbf8f1]")} />
@@ -245,11 +245,12 @@ export function PosterDesigner() {
             {group("Size", (
               <div className="grid grid-cols-2 gap-3">
                 {(Object.keys(SIZES) as SizeKey[]).map((k) => (
-                  <button key={k} type="button" aria-pressed={size === k} onClick={() => setSize(k)} className={clsx(option(size === k), "px-3.5 py-3")}>
+                  <button key={k} type="button" aria-pressed={size === k} onClick={() => { setSize(k); if (!SIZES[k].framed) setFrame("none"); }} className={clsx(option(size === k), "px-3.5 py-3")}>
                     <span className="block">{k === "a3" ? "A3" : SIZES[k].label}</span>
                     <span className="mt-0.5 block text-xs tabular-nums text-muted">{cm(SIZES[k].w)} × {cm(SIZES[k].h)} cm, ${SIZES[k].price / 100}</span>
                   </button>
                 ))}
+                {!SIZES[size].framed && <p className="col-span-2 text-xs text-muted">A3 comes without a frame. Choose 12 × 18 in for a framed one.</p>}
                 {frame !== "none" && <p className="col-span-2 text-xs tabular-nums text-muted">With the frame, about {outside(size, frame).in.join(" × ")} in ({outside(size, frame).cm.join(" × ")} cm) from edge to edge.</p>}
               </div>
             ))}
@@ -263,7 +264,7 @@ export function PosterDesigner() {
               <div className="flex items-center justify-between gap-4">
                 <p>
                   <span className="block text-2xl font-light tabular-nums">{money(posterPrice({ size, frame }))}</span>
-                  <span className="mt-0.5 block text-xs text-muted">{frame === "none" ? "Print only" : `With ${FRAMES[frame].label.toLowerCase()} frame`}, plus shipping</span>
+                  <span className="mt-0.5 block text-xs text-muted">{frame === "none" ? "Print only" : `With ${FRAMES[frame].label.toLowerCase()} frame`}{posterPrice({ size, frame }) >= SHIPPING.freeFrom ? ", free delivery" : ", plus delivery"}</span>
                 </p>
                 <button type="submit" className="h-12 shrink-0 rounded-full bg-fg px-8 text-sm font-medium text-ink transition hover:bg-gold">Add to cart</button>
               </div>
@@ -273,7 +274,7 @@ export function PosterDesigner() {
 
           <dl className="mt-8 space-y-4 border-t border-line pt-6 text-sm leading-relaxed">
             <div><dt className="text-fg">Made for you</dt><dd className="text-fg-2">{PROMISE.time} by {SELLER}. Please check the date and the words before you order.</dd></div>
-            <div><dt className="text-fg">Delivery</dt><dd className="text-fg-2">To {SHIPPING.where}. {money(SHIPPING.rolled.price)} for posters in a tube, {money(SHIPPING.framed.price)} if any of them is framed, per order.</dd></div>
+            <div><dt className="text-fg">Delivery</dt><dd className="text-fg-2">To {SHIPPING.where}. {money(SHIPPING.rolled)} per order, and free from {money(SHIPPING.freeFrom)}, so always free with a frame.</dd></div>
             <div><dt className="text-fg">If something is wrong</dt><dd className="text-fg-2">{PROMISE.replace}.</dd></div>
             <div><dt className="text-fg">Payment</dt><dd className="text-fg-2">By card on Stripe&apos;s page. This site never sees your card number.</dd></div>
             <div><dt className="text-fg">Questions</dt><dd className="text-fg-2">Write to <a href={`mailto:${CONTACT}`} className="text-fg underline decoration-line-2 underline-offset-4 hover:text-gold">{CONTACT}</a>.</dd></div>

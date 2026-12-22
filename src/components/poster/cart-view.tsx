@@ -17,7 +17,7 @@ export function CartView({ test }: { test: boolean }) {
     return poster ? [{ ...l, poster }] : [];
   });
   const total = rows.reduce((n, r) => n + r.qty * posterPrice(r.poster), 0);
-  const shipping = shippingFor(rows.map((r) => r.poster));
+  const shipping = shippingFor(rows);
 
   const checkout = async () => {
     setBusy(true);
@@ -72,6 +72,7 @@ export function CartView({ test }: { test: boolean }) {
         <dl className="space-y-3 text-sm">
           <div className="flex justify-between text-fg-2"><dt>Posters</dt><dd className="tabular-nums">{money(total)}</dd></div>
           <div className="flex justify-between text-fg-2"><dt>{shipping.label}</dt><dd className="tabular-nums">{money(shipping.price)}</dd></div>
+          {shipping.missing > 0 && <p className="rounded-md bg-white/[.05] px-3.5 py-2.5 text-gold">Add {money(shipping.missing)} more and delivery is free.</p>}
           <div className="flex justify-between border-t border-line pt-4 text-lg"><dt>Total</dt><dd className="tabular-nums">{money(total + shipping.price)}</dd></div>
         </dl>
         <button type="button" disabled={busy} onClick={checkout} className="mt-7 h-12 w-full rounded-full bg-fg text-sm font-medium text-ink transition hover:bg-gold disabled:opacity-60">

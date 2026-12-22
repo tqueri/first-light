@@ -16,8 +16,9 @@ export const CURRENCY = "cad";
 
 /** Prices in cents. The server reads them from here; what the browser sends is never trusted. */
 export const SIZES = {
-  "12x18": { label: "12 × 18 in", w: 304.8, h: 457.2, price: 4500 },
-  a3: { label: "A3 (29.7 × 42 cm)", w: 297, h: 420, price: 4500 },
+  "12x18": { label: "12 × 18 in", w: 304.8, h: 457.2, price: 4500, framed: true },
+  // the printer has no frame of this size
+  a3: { label: "A3 (29.7 × 42 cm)", w: 297, h: 420, price: 4500, framed: false },
 } as const;
 /** Three ways to draw the same sky: a plate from an old star atlas, stars from edge to edge without a word, or only the essentials. */
 export const DESIGNS = { atlas: { label: "Atlas" }, full: { label: "Full sky" }, simple: { label: "Simple" } } as const;
@@ -28,11 +29,18 @@ export const FRAMES = {
   oak: { label: "Oak", price: 5500 },
   white: { label: "White", price: 5500 },
 } as const;
+/** One price per order, whatever is in it: that of the bulkiest thing. Free from a certain amount. */
 export const SHIPPING = {
-  rolled: { label: "Shipping, rolled in a tube", price: 1500 },
-  framed: { label: "Shipping, framed and boxed", price: 2500 },
+  rolled: 1000,
+  framed: 1500,
+  freeFrom: 7500,
   countries: ["CA", "US"] as const,
   where: "Canada and the United States",
+};
+/** What the printer (Printful) calls each product. Only their black 12 × 18 frame is made in Canada; oak and white come from the United States. */
+const VARIANTS: Record<SizeKey, Partial<Record<FrameKey, number>>> = {
+  "12x18": { none: 3876, black: 4398, oak: 15026, white: 10752 },
+  a3: { none: 48504 },
 };
 export const MAX_LINES = 8;
 export const MAX_QTY = 10;
@@ -78,8 +86,17 @@ export function printPixels(p: Pick<Poster, "size">) {
 }
 
 export const posterPrice = (p: Pick<Poster, "size" | "frame">) => SIZES[p.size].price + FRAMES[p.frame].price;
-/** One parcel per order: a single framed poster makes the whole order a boxed one. */
-export const shippingFor = (posters: Pick<Poster, "frame">[]) => (posters.some((p) => p.frame !== "none") ? SHIPPING.framed : SHIPPING.rolled);
+export function variantOf(p: Pick<Poster, "size" | "frame">): number {
+  const id = VARIANTS[p.size][p.frame];
+  if (!id) throw new Error(`the printer has no ${p.size} with frame ${p.frame}`);
+  return id;
+}
+/** Delivery of a whole cart; `missing` is what still has to be added for it to be free. */
+export function shippingFor(lines: { poster: Pick<Poster, "size" | "frame">; qty: number }[]) {
+  const total = lines.reduce((n, l) => n + l.qty * posterPrice(l.poster), 0), missing = Math.max(0, SHIPPING.freeFrom - total);
+  if (!missing) return { label: "Free delivery", price: 0, missing };
+  return { label: "Delivery", price: lines.some((l) => l.poster.frame !== "none") ? SHIPPING.framed : SHIPPING.rolled, missing };
+}
 /** "12 × 18 in, atlas design, night colours, oak frame" */
 export const posterSpec = (p: Pick<Poster, "size" | "style" | "frame" | "design">) => `${SIZES[p.size].label}, ${DESIGNS[p.design].label.toLowerCase()} design, ${p.style} colours, ${p.frame === "none" ? "no frame" : `${FRAMES[p.frame].label.toLowerCase()} frame`}`;
 
@@ -97,8 +114,11 @@ export function checkPoster(x: unknown): Poster | null {
   if (typeof p.size !== "string" || !Object.hasOwn(SIZES, p.size) || (p.style !== "night" && p.style !== "paper")) return null;
   if (typeof p.tz !== "string" || p.tz.length > 40) return null;
   // codes made before frames and designs existed have neither
-  const frame = p.frame ?? "none", design = p.design ?? "simple";
+  let frame = p.frame ?? "none";
+  const design = p.design ?? "simple";
   if (typeof frame !== "string" || !Object.hasOwn(FRAMES, frame) || typeof design !== "string" || !Object.hasOwn(DESIGNS, design)) return null;
+  // carts from before may hold a frame that is not made in that size
+  if (!SIZES[p.size as SizeKey].framed) frame = "none";
   try {
     new Intl.DateTimeFormat("en", { timeZone: p.tz });
   } catch {

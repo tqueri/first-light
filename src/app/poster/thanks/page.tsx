@@ -1,8 +1,11 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import Link from "next/link";
+import { after } from "next/server";
 import { Suspense } from "react";
 import { EmptyCart } from "@/components/poster/client-only";
 import { CONTACT, PROMISE, SELLER } from "@/lib/poster";
+import { SITE_URL } from "@/lib/site";
 import { stripe } from "@/lib/stripe";
 
 export const metadata: Metadata = { title: "Your order", robots: { index: false } };
@@ -29,8 +32,16 @@ async function paid(id: unknown): Promise<boolean> {
   }
 }
 
+/** Hands the order to the printer once the page is out. If this fails, /api/cron/orders finds the order later. */
+async function print(id: string, origin: string) {
+  const secret = process.env.CRON_SECRET;
+  if (!secret) return;
+  await fetch(`${origin}/api/cron/orders?session=${id}`, { headers: { authorization: `Bearer ${secret}` }, cache: "no-store", signal: AbortSignal.timeout(280_000) }).catch((e) => console.error("[thanks]", e));
+}
+
 async function Result({ searchParams }: { searchParams: SP }) {
-  const ok = await paid((await searchParams).session_id);
+  const id = (await searchParams).session_id, ok = await paid(id), host = (await headers()).get("host");
+  if (ok) after(() => print(String(id), process.env.VERCEL ? SITE_URL : `http://${host}`));
   return (
     <>
       {ok && <EmptyCart />}

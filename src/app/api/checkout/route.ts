@@ -1,5 +1,6 @@
 import type Stripe from "stripe";
 import { CURRENCY, decodePoster, MAX_CODE, MAX_LINES, MAX_QTY, posterDate, posterPrice, posterSpec, SHIPPING, shippingFor, type Poster } from "@/lib/poster";
+import { packLine } from "@/lib/order-line";
 import { signPoster } from "@/lib/poster-sign";
 import { SITE_URL } from "@/lib/site";
 import { stripe } from "@/lib/stripe";
@@ -8,8 +9,8 @@ const fail = (error: string, status: number) => Response.json({ error }, { statu
 
 /**
  * POST /api/checkout { lines: [{ code, qty }] } → { url } of a Stripe payment page.
- * There is no order table: the paid order in Stripe holds the address and, in its metadata, a signed print link for
- * every poster. Prices come from src/lib/poster.ts, never from the request.
+ * There is no order table: the paid order in Stripe holds the address and, in its metadata, what to print (line_1, …,
+ * read by src/lib/orders.ts, which sends it to the printer) and a signed print link for every poster. Prices come from src/lib/poster.ts, never from the request.
  */
 export async function POST(req: Request) {
   const client = stripe();
@@ -26,12 +27,12 @@ export async function POST(req: Request) {
 
   const items: Stripe.Checkout.SessionCreateParams.LineItem[] = [];
   const metadata: Record<string, string> = {};
-  const posters: Poster[] = [];
+  const cart: { poster: Poster; qty: number }[] = [];
   for (const [i, l] of lines.entries()) {
     const code: unknown = l?.code, qty: unknown = l?.qty;
     const p = typeof code === "string" && code.length <= MAX_CODE ? decodePoster(code) : null;
     if (!p || typeof code !== "string" || !Number.isInteger(qty) || (qty as number) < 1 || (qty as number) > MAX_QTY) return fail("One of the posters could not be read. Remove it and make it again.", 400);
-    posters.push(p);
+    cart.push({ poster: p, qty: qty as number });
     items.push({
       quantity: qty as number,
       price_data: {
@@ -43,11 +44,12 @@ export async function POST(req: Request) {
         },
       },
     });
+    metadata[`line_${i + 1}`] = packLine(qty as number, code);
     metadata[`poster_${i + 1}`] = `${qty} × ${posterSpec(p)}`;
     metadata[`poster_${i + 1}_print`] = `${SITE_URL}/poster/print?p=${code}&s=${signPoster(code)}`;
   }
 
-  const shipping = shippingFor(posters);
+  const shipping = shippingFor(cart);
   // the visitor comes back to the address they came from; print links always use the public one
   const origin = new URL(req.url).origin;
   try {

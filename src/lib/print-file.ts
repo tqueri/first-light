@@ -18,10 +18,18 @@ const VERSION = 1;
 /** Chrome on a developer's machine; on Vercel the browser comes from @sparticuz/chromium. */
 const LOCAL = [process.env.CHROME_PATH, "C:/Program Files/Google/Chrome/Application/chrome.exe", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome"];
 
+/** Unpacked once per machine: two requests at the same moment would otherwise start a half-written file. */
+const shared = globalThis as typeof globalThis & { __chromium?: Promise<{ path: string; args: string[] }> };
+function unpack() {
+  shared.__chromium ??= import("@sparticuz/chromium").then(async ({ default: c }) => ({ path: await c.executablePath(), args: await puppeteer.defaultArgs({ args: c.args, headless: "shell" }) }));
+  shared.__chromium.catch(() => (shared.__chromium = undefined));
+  return shared.__chromium;
+}
+
 export async function openBrowser(): Promise<Browser> {
   if (process.env.VERCEL) {
-    const { default: chromium } = await import("@sparticuz/chromium");
-    return puppeteer.launch({ args: await puppeteer.defaultArgs({ args: chromium.args, headless: "shell" }), executablePath: await chromium.executablePath(), headless: "shell" });
+    const { path, args } = await unpack();
+    return puppeteer.launch({ args, executablePath: path, headless: "shell" });
   }
   const executablePath = LOCAL.find((p) => p && existsSync(p));
   if (!executablePath) throw new Error("No Chrome found: set CHROME_PATH.");
