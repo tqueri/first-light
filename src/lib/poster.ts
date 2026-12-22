@@ -185,6 +185,20 @@ export const productName = (p: Pick<Poster, "on" | "title">) => `${p.on === "pos
 /** "12 × 18 in, atlas design, night colours, oak frame" */
 export const posterSpec = (p: Pick<Poster, "size" | "style" | "frame" | "design" | "on">) => p.on !== "poster" ? `${GIFTS[p.on].spec}, ${p.style === "night" ? "night sky" : "white sky"}` : `${SIZES[p.size].label}, ${DESIGNS[p.design].label.toLowerCase()} design, ${p.style} colours, ${p.frame === "none" ? "no frame" : `${FRAMES[p.frame].label.toLowerCase()} frame`}`;
 
+/** What the serif of the drawings can print, as hexadecimal code points: Latin, Vietnamese and Cyrillic. */
+const LETTERS = "20-7e a0-ac ae-b4 b6-17f 18f 192 197 1a0-1a1 1af-1b0 1cd-1dc 1e2-1e3 1e6-1eb 1f8-21b 232-233 237 244 251 259 261 268 289 2bb-2bc 2be-2bf 2c6-2c7 2ca-2cb 2da 2dc-2dd 400-45f 462-463 46a-46b 472-475 48a-4a5 4a8-4ff 510-513 51a-51d 524-529 52e-52f 1e0c-1e0f 1e20-1e21 1e24-1e25 1e2a-1e2b 1e30-1e31 1e36-1e3b 1e3e-1e4b 1e5a-1e63 1e6c-1e6f 1e80-1e85 1e8e-1e8f 1e92-1e93 1e97 1e9e 1ea0-1ef9 2010-2014 2018-201a 201c-201e 2020-2022 2026-2027 2030 2032-2033 2039-203a 2042-2044 20ab-20ac 2116 2122 2191 2193 2212";
+/** The signs we drew ourselves (components/poster/signs.woff2), each with what people type for it. */
+const SIGNS = [["♥", "2661 2763-2764 1f493-1f49f 1f5a4 1f90d-1f90e 1f9e1 1fa75-1fa77"], ["★", "2606 2b50 1f31f"], ["✦", "2727-2728"], ["☾", "263d 1f319 1f31b-1f31c"], ["∞", "267e"]] as const;
+const anyOf = (codes: string, not = "") => new RegExp(`[${not}${codes.split(" ").map((r) => r.split("-").map((h) => `\\u{${h}}`).join("-")).join("")}]`, "gu");
+const ALIKE = SIGNS.map(([sign, codes]) => [sign, anyOf(codes)] as const), STRANGE = anyOf(`${LETTERS} 2665 2605 2726 263e 221e`, "^");
+/** A text as it can be printed: every heart is our heart, and what no font here can draw is left out. The preview then shows what the printer gets. */
+export const printable = (s: string) => ALIKE.reduce((t, [sign, like]) => t.replace(like, sign), s.normalize("NFC")).replace(STRANGE, "");
+/** What printable() leaves out, to tell whoever typed it: "🎂 😍". */
+export function unprintable(s: string): string {
+  const parts = typeof Intl.Segmenter === "function" ? Array.from(new Intl.Segmenter().segment(s), (x) => x.segment) : [...s];
+  return [...new Set(parts.filter((x) => /[\p{L}\p{N}\p{P}\p{S}]/u.test(x) && !printable(x).trim()))].join(" ");
+}
+
 export const LIMITS = { title: 32, note: 70, place: 36, webb: 40 } as const;
 const FIRST = Date.UTC(1900, 0, 1), LAST = Date.UTC(2100, 0, 1);
 
@@ -194,7 +208,7 @@ export function checkPoster(x: unknown): Poster | null {
   const p = x as Record<string, unknown>;
   const num = (v: unknown, a: number, b: number) => typeof v === "number" && Number.isFinite(v) && v >= a && v <= b;
   // control characters out, spaces collapsed
-  const text = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, " ").replace(/\s+/g, " ").trim().slice(0, max) : "");
+  const text = (v: unknown, max: number) => (typeof v === "string" ? printable(v.replace(/[\u0000-\u001f\u007f\s]/g, " ")).replace(/ +/g, " ").trim().slice(0, max).trim() : "");
   if (!num(p.t, FIRST, LAST) || !num(p.lat, -90, 90) || !num(p.lon, -180, 180)) return null;
   if (typeof p.size !== "string" || !Object.hasOwn(SIZES, p.size) || (p.style !== "night" && p.style !== "paper")) return null;
   if (typeof p.tz !== "string" || p.tz.length > 40) return null;

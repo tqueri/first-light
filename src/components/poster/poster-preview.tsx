@@ -7,47 +7,60 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { areaOf, discOf, discStyle, posterDate, type Poster } from "@/lib/poster";
-import { serif } from "./fonts";
+import { serif, signs } from "./fonts";
 import { spread } from "./poster-round";
 import { PosterSvg } from "./poster-svg";
 
 /**
  * The poster's typefaces as @font-face rules with the files inside: a picture made from an SVG cannot reach the page's
- * fonts. Only the files with the basic Latin letters; they are named PosterFont and PosterSerif there.
+ * fonts. They are named PosterFont, PosterSerif and PosterSigns there. A typeface comes in several files, one for each
+ * family of letters; only those that `text` needs are loaded, besides the basic Latin ones.
  */
-let faces: Promise<string> | null = null;
-function loadFaces(): Promise<string> {
+type Face = { name: string; style: string; url: string; range: [number, number][] };
+const known: Face[] = [];
+const files = new Map<string, Promise<string>>();
+function findFaces(): Face[] {
+  if (known.length) return known;
   const first = (list: string) => list.split(",")[0].replace(/["']/g, "").trim();
-  faces ??= (async () => {
-    const wanted = new Map([[first(getComputedStyle(document.documentElement).getPropertyValue("--font-geist")), "PosterFont"], [first(serif.style.fontFamily), "PosterSerif"]]);
-    const jobs: Promise<string>[] = [];
-    for (const sheet of document.styleSheets) {
-      let rules: CSSRuleList;
-      try {
-        rules = sheet.cssRules;
-      } catch {
-        continue; // another site's stylesheet
-      }
-      for (const r of rules) {
-        const name = r instanceof CSSFontFaceRule && wanted.get(first(r.style.getPropertyValue("font-family")));
-        if (!name || !/U\+0+(-|0*,|$)|U\+0-/i.test(r.style.getPropertyValue("unicode-range") || "U+0-")) continue;
-        const url = /url\(["']?([^"')]+)/.exec(r.style.getPropertyValue("src"))?.[1];
-        if (!url) continue;
-        jobs.push((async () => {
-          const blob = await (await fetch(new URL(url, sheet.href ?? location.href))).blob();
-          const file = await new Promise<string>((ok, no) => {
-            const f = new FileReader();
-            f.onload = () => ok(String(f.result));
-            f.onerror = () => no(f.error);
-            f.readAsDataURL(blob);
-          });
-          return `@font-face{font-family:${name};src:url(${file});font-weight:100 900;font-style:${r.style.getPropertyValue("font-style") || "normal"}}`;
-        })());
-      }
+  const wanted = new Map([[first(getComputedStyle(document.documentElement).getPropertyValue("--font-geist")), "PosterFont"], [first(serif.style.fontFamily), "PosterSerif"], [first(signs.style.fontFamily), "PosterSigns"]]);
+  for (const sheet of document.styleSheets) {
+    let rules: CSSRuleList;
+    try {
+      rules = sheet.cssRules;
+    } catch {
+      continue; // another site's stylesheet
     }
-    return (await Promise.all(jobs)).join("");
-  })().catch(() => "");
-  return faces;
+    for (const r of rules) {
+      const name = r instanceof CSSFontFaceRule && wanted.get(first(r.style.getPropertyValue("font-family")));
+      const url = name && /url\(["']?([^"')]+)/.exec(r.style.getPropertyValue("src"))?.[1];
+      if (!name || !url) continue;
+      const range = Array.from((r.style.getPropertyValue("unicode-range") || "U+0-10FFFF").matchAll(/U\+([0-9a-f]+)(?:-([0-9a-f]+))?/gi), ([, a, b]): [number, number] => [parseInt(a, 16), parseInt(b ?? a, 16)]);
+      known.push({ name, style: r.style.getPropertyValue("font-style") || "normal", url: new URL(url, sheet.href ?? location.href).href, range });
+    }
+  }
+  return known;
+}
+function loadFace({ name, style, url }: Face): Promise<string> {
+  const done = files.get(url);
+  if (done) return done;
+  const job = (async () => {
+    const blob = await (await fetch(url)).blob();
+    const file = await new Promise<string>((ok, no) => {
+      const f = new FileReader();
+      f.onload = () => ok(String(f.result));
+      f.onerror = () => no(f.error);
+      f.readAsDataURL(blob);
+    });
+    return `@font-face{font-family:${name};src:url(${file});font-weight:100 900;font-style:${style}}`;
+  })();
+  files.set(url, job);
+  job.catch(() => files.delete(url));
+  return job;
+}
+async function loadFaces(text: string): Promise<string> {
+  const codes = [...new Set(`A${text}`)].map((c) => c.codePointAt(0)!);
+  const needed = findFaces().filter((f) => f.range.some(([a, b]) => codes.some((c) => c >= a && c <= b)));
+  return (await Promise.all(needed.map((f) => loadFace(f).catch(() => "")))).join("");
 }
 
 function watermark(g: CanvasRenderingContext2D, W: number, H: number, dark: boolean, faint: number) {
@@ -87,8 +100,8 @@ export function useDrawing(poster: Poster, px: number, show: (art: HTMLCanvasEle
     const paint = async () => {
       const svg = off.querySelector("svg");
       if (!svg) return;
-      const face = await loadFaces();
-      let s = new XMLSerializer().serializeToString(svg).replaceAll("var(--font-geist)", "PosterFont").replaceAll("var(--font-poster)", "PosterSerif");
+      const face = await loadFaces(svg.textContent ?? "");
+      let s = new XMLSerializer().serializeToString(svg).replaceAll("var(--font-geist)", "PosterFont").replaceAll("var(--font-poster)", "PosterSerif").replaceAll("var(--font-signs)", "PosterSigns");
       s = s.replace(/<svg /, `<svg width="${px * over}" height="${H * over}" `);
       if (face) s = s.replace(/(<svg[^>]*>)/, (tag) => `${tag}<style>${face}</style>`);
       const url = URL.createObjectURL(new Blob([s], { type: "image/svg+xml" }));

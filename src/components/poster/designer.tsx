@@ -7,7 +7,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { prettyTarget } from "@/lib/format";
-import { checkPoster, CONTACT, DESIGNS, encodePoster, FRAMES, GIFTS, isGift, LIMITS, MAX_CODE, money, posterPrice, PROMISE, SECOND, SELLER, SHIPPING, SIZES, zonedTime, type DesignKey, type FrameKey, type Poster, type ProductKey, type SizeKey, type StyleKey } from "@/lib/poster";
+import { checkPoster, CONTACT, DESIGNS, encodePoster, FRAMES, GIFTS, isGift, LIMITS, MAX_CODE, money, posterPrice, printable, PROMISE, SECOND, SELLER, SHIPPING, SIZES, unprintable, zonedTime, type DesignKey, type FrameKey, type Poster, type ProductKey, type SizeKey, type StyleKey } from "@/lib/poster";
 import type { ReplayPayload } from "@/lib/replay-shared";
 import { CITIES } from "@/lib/tonight";
 import { addToCart, useCart } from "./cart";
@@ -144,7 +144,7 @@ export function PosterDesigner() {
   const target = useMemo(() => (t == null ? "" : webbTarget(log, t)), [log, t]);
 
   const poster: Poster | null = useMemo(
-    () => t == null ? null : checkPoster({ t, tz: city.tz, lat: city.lat, lon: city.lon, ...(design === "full" && on === "poster" ? { place: city.name, title: "", note: "", webb: "" } : { place: placeText.trim() || city.name, title, note, webb: webb && WEBB_LINE.has(design) ? target : "" }), style, size, names, frame, design, on }),
+    () => t == null ? null : checkPoster({ t, tz: city.tz, lat: city.lat, lon: city.lon, ...(design === "full" && on === "poster" ? { place: city.name, title: "", note: "", webb: "" } : { place: printable(placeText).trim() || city.name, title, note, webb: webb && WEBB_LINE.has(design) ? target : "" }), style, size, names, frame, design, on }),
     [t, city, placeText, title, note, style, size, names, webb, target, frame, design, on],
   );
   // the last good poster stays up while a date is being typed; a new date or place turns the sky to it
@@ -174,6 +174,7 @@ export function PosterDesigner() {
   };
   const words = gift || design !== "full", price = posterPrice({ size, frame: gift ? "none" : frame, on });
   const count = cart.reduce((n, l) => n + l.qty, 0);
+  const left = words ? unprintable(`${placeText} ${title} ${gift ? "" : note}`) : "";
 
   const putOn = (what: ProductKey) => {
     setMessage(null);
@@ -276,6 +277,7 @@ export function PosterDesigner() {
               {words && !gift && <label className="col-span-2 block text-sm text-fg-2"><span className="mb-2 block">Message (optional)</span>
                 <input className={field} value={note} maxLength={LIMITS.note} placeholder="Names, a line from a song" onChange={(e) => setNote(e.target.value)} />
               </label>}
+              {left && <p role="status" className="col-span-2 -mt-2 text-xs leading-relaxed text-gold">Left out, because we cannot print it: {left}. We can print ♥ ★ ✦ ☾ ∞</p>}
             </div>
 
             {group("Colour", (

@@ -9,13 +9,12 @@ import { Body, MoonPhase, Observer } from "astronomy-engine";
 import { useMemo } from "react";
 import { areaOf, breakTitle, coords, dropOf, facesOf, posterDate, serifEms, type Poster } from "@/lib/poster";
 import { altAz, STAR_NAMES } from "@/lib/tonight";
-import { serif } from "./fonts";
+import { SERIF, serif } from "./fonts";
 import { landscape } from "./land";
 import { BrightStars, Halo, hits, n2, paintMoon, plotStars, type Box } from "./poster-atlas";
 import { frame, local, LOOK, PLANETS, type SkyData } from "./poster-svg";
 
 const D2R = Math.PI / 180;
-const SERIF = "var(--font-poster), serif";
 /** Colours on a white mug: the pale version has no background, so that no edge of a printed rectangle shows. */
 const WEAR = {
   night: { sky: ["#060a16", "#0a1022", "#141d3a", "#2c3b68"], land: "#04060b", words: "#f3efe6", quiet: "#b9bdcb", marks: "#d9b36a" },

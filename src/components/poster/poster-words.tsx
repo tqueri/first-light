@@ -5,11 +5,10 @@ import { Illumination, Body, MoonPhase } from "astronomy-engine";
 import { useMemo, type ReactNode } from "react";
 import { areaOf, boldLayout, breakTitle, coords, discOf, discStyle, dropOf, posterDate, serifEms, type Poster } from "@/lib/poster";
 import { moonName } from "@/lib/tonight";
-import { serif } from "./fonts";
+import { SERIF, serif } from "./fonts";
 import { Halo, paintMoon, SkyMap, useSkyMap, type Box } from "./poster-atlas";
 import { LOOK, type SkyData } from "./poster-svg";
 
-const SERIF = "var(--font-poster), serif";
 const NONE: Box[] = [];
 type Drawing = { p: Poster; sky: SkyData | null; band: string | null; moon: ImageData | null; id: string; print: boolean };
 

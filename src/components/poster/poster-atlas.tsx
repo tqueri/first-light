@@ -10,11 +10,10 @@ import { useMemo } from "react";
 import { areaOf, coords, discOf, ems, posterDate, type Poster, type StyleKey } from "@/lib/poster";
 import { bvToRgb } from "@/lib/sky-math";
 import { altAz, moonName, STAR_NAMES } from "@/lib/tonight";
-import { serif } from "./fonts";
+import { SERIF, serif } from "./fonts";
 import { flat, frame, LOOK, PLANETS, project, type SkyData } from "./poster-svg";
 
 const D2R = Math.PI / 180;
-const SERIF = "var(--font-poster), serif";
 export const n2 = (n: number) => n.toFixed(2);
 
 /** Light-years, for near and well measured stars only (Hipparcos parallaxes). */

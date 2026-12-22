@@ -11,7 +11,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { areaOf, coords, discOf, discStyle, ems, posterDate, productName, type Poster } from "@/lib/poster";
 import { raDecToVec } from "@/lib/sky-math";
 import { altAz } from "@/lib/tonight";
-import { serif } from "./fonts";
+import { SERIF, serif } from "./fonts";
 import { Atlas } from "./poster-atlas";
 import { FullSky } from "./poster-full";
 import { lookAround, Round } from "./poster-round";
@@ -257,7 +257,7 @@ export function PosterSvg({ poster: p, print = false, className, onReady }: { po
           <text key={n} x={Number(x) * (R + 3.3)} y={Number(y) * (R + 3.3) + 1.5} fill={c.ring} fontSize={4.2} textAnchor="middle">{n}</text>
         ))}
       </g>
-      <g textAnchor="middle" className={serif.variable} style={{ fontFamily: "var(--font-poster), serif" }} fontWeight={500}>
+      <g textAnchor="middle" className={serif.variable} style={{ fontFamily: SERIF }} fontWeight={500}>
         {p.title && <text x={cx} y={top} fill={c.text} fontSize={titleSize} >{p.title}</text>}
         {p.note && <text x={cx} y={p.title ? top + 20.5 : top} fill={c.text} fontSize={noteSize} fontStyle="italic">{p.note}</text>}
         <text x={cx} y={foot - 27} fill={c.text} fontSize={fit(p.place, 17)}>{p.place}</text>
