@@ -5,7 +5,7 @@
 const n2 = (n: number) => n.toFixed(2);
 
 /** The same numbers every time, or the print would not be what was approved. */
-function dice(seed: number) {
+export function dice(seed: number) {
   let s = seed;
   return () => {
     s = (s * 1664525 + 1013904223) % 4294967296;
@@ -50,4 +50,23 @@ export function landscape(W: number, H: number, ground: number) {
     x += thick > -0.35 ? 0.9 + 2.1 * roll() : 2.4;
   }
   return hills + trees;
+}
+
+/**
+ * The same forest for something whose drawing has two ends, `big` times larger: hills and trees get smaller towards
+ * both, over `ends` mm, and there is nothing under them. What stands over the ground is one shape, to be filled.
+ */
+export function woods(W: number, ground: number, big: number, ends: number) {
+  const roll = dice(20190720), rest = (x: number) => Math.min(1, Math.max(0, Math.min(x, W - x) - 2) / ends), size = (x: number) => big * rest(x) ** 0.8;
+  const y = (x: number) => ground - hill(x, W) * size(x);
+  let shape = `M2 ${n2(ground)}`;
+  for (let i = 0; i <= 320; i++) shape += `L${n2(2 + ((W - 4) * i) / 320)} ${n2(y(2 + ((W - 4) * i) / 320))}`;
+  shape += `L${n2(W - 2)} ${n2(ground)}Z`;
+  for (let x = 3; x < W - 3; x += big * (0.45 + 0.5 * roll())) shape += spruce(x, y(x) + 0.35 * size(x), size(x) * (0.9 + 0.9 * roll()), roll);
+  for (let x = 4; x < W - 4; ) {
+    const thick = Math.sin((x / W) * 2 * Math.PI * 4 + 0.9) + 0.6 * Math.sin((x / W) * 2 * Math.PI * 9 + 2);
+    if (thick > -0.35) shape += spruce(x, y(x) + 0.4 * size(x), size(x) * (2 + 2.6 * roll() + 1.1 * Math.max(0, thick)), roll);
+    x += big * (thick > -0.35 ? 0.9 + 2.1 * roll() : 2.4);
+  }
+  return shape;
 }

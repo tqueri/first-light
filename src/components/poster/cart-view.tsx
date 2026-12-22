@@ -3,7 +3,7 @@
 import { Minus, Plus } from "lucide-react";
 import Link from "next/link";
 import { useState, type CSSProperties } from "react";
-import { checkPoster, CONTACT, decodePoster, DESIGNS, encodePoster, FRAMES, GIFTS, MAX_LINES, MAX_QTY, money, posterDate, PROMISE, SECOND, SELLER, SHIPPING, SIZES, totalOf, type GiftKey, type Poster } from "@/lib/poster";
+import { ABROAD, checkPoster, CONTACT, decodePoster, DESIGNS, encodePoster, FRAMES, GIFTS, MAX_LINES, MAX_QTY, money, posterDate, PROMISE, SECOND, SELLER, SHIPPING, SIZES, totalOf, type GiftKey, type Poster } from "@/lib/poster";
 import { addToCart, setQty, useCart } from "./cart";
 import { GiftPicture, useArt } from "./gift-picture";
 import { PosterPreview, previewText } from "./poster-preview";
@@ -11,10 +11,10 @@ import { Framed, outer, outside } from "./frame";
 
 function GiftThumb({ poster, on, className }: { poster: Poster; on: GiftKey; className: string }) {
   const [art, drawing] = useArt(poster, 1000);
-  return <><GiftPicture art={art} on={on} label={`${previewText(poster)}, on a ${GIFTS[on].label.toLowerCase()}`} className={className} />{drawing}</>;
+  return <><GiftPicture art={art} on={on} style={poster.style} label={`${previewText(poster)}, on a ${GIFTS[on].label.toLowerCase()}`} className={className} />{drawing}</>;
 }
 /** What it is, to check before paying: the message of a card word for word. */
-const line = (p: Poster) => (p.on === "mug" ? [GIFTS.mug.spec, p.style === "night" ? "Night sky" : "White sky"] : p.on === "card" ? [GIFTS.card.spec, `${DESIGNS[p.design].label} design, ${p.style === "night" ? "night" : "paper"} colours`, p.note ? `Inside: ${p.note}` : "Blank inside"] : [`${SIZES[p.size].label}, ${DESIGNS[p.design].label} design, ${p.style === "night" ? "night" : "paper"} colours`, p.frame === "none" ? "No frame" : `${FRAMES[p.frame].label} frame, about ${outside(p.size, p.frame).in.join(" × ")} in outside`]);
+const line = (p: Poster) => (p.on === "mug" ? [GIFTS.mug.spec, p.style === "night" ? "Night sky" : "White sky"] : p.on === "bottle" ? [GIFTS.bottle.spec, p.style === "night" ? "Black bottle" : "White bottle"] : p.on === "card" ? [GIFTS.card.spec, `${DESIGNS[p.design].label} design, ${p.style === "night" ? "night" : "paper"} colours`, p.note ? `Inside: ${p.note}` : "Blank inside"] : [`${SIZES[p.size].label}, ${DESIGNS[p.design].label} design, ${p.style === "night" ? "night" : "paper"} colours`, p.frame === "none" ? "No frame" : `${FRAMES[p.frame].label} frame, about ${outside(p.size, p.frame).in.join(" × ")} in outside`]);
 
 export function CartView({ test }: { test: boolean }) {
   const cart = useCart();
@@ -25,6 +25,9 @@ export function CartView({ test }: { test: boolean }) {
     return poster ? [{ ...l, poster }] : [];
   });
   const total = totalOf(rows);
+  // the address is only asked on the payment page: what customs may add in Canada is said before it
+  const cards = rows.reduce((n, r) => n + (r.poster.on === "card" ? r.qty : 0), 0);
+  const abroad = [rows.some((r) => r.poster.on === "bottle") && ABROAD.bottle, rows.some((r) => r.poster.frame === "oak" || r.poster.frame === "white") && ABROAD.frame, cards > 1 && ABROAD.card].filter((s) => s !== false);
   // the first sky of the cart that is not on a mug yet, or on a card
   const sameSky = (a: Poster, b: Poster) => a.t === b.t && a.lat === b.lat && a.lon === b.lon;
   const offers = rows.length >= MAX_LINES ? [] : (["mug", "card"] as const).flatMap((on) => {
@@ -105,6 +108,7 @@ export function CartView({ test }: { test: boolean }) {
         <button type="button" disabled={busy} onClick={checkout} className="mt-7 h-12 w-full rounded-full bg-fg text-sm font-medium text-ink transition hover:bg-gold disabled:opacity-60">
           {busy ? "Opening Stripe…" : "Checkout with Stripe"}
         </button>
+        {abroad.map((text) => <p key={text} className="mt-4 text-sm leading-relaxed text-fg-2">For an address in Canada, {text}</p>)}
         {test && <p className="mt-4 text-sm text-gold">Test mode: nobody is charged and nothing is printed.</p>}
         {error && <p role="alert" className="mt-4 text-sm text-ember">{error}</p>}
         <p className="mt-5 text-sm leading-relaxed text-muted">

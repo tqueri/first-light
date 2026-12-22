@@ -23,17 +23,21 @@ export const SIZES = {
 /**
  * What else the same sky goes on. The size is that of the printed part in mm, as the printer gives it.
  *
- * The mug's drawing goes `around` it. These numbers are read from the printer's own pictures of a numbered drawing: it
- * covers `turn` degrees, and its places `front` and `back` (from 0 to 1) are what one sees with the handle on the right
- * and on the left.
+ * The drawings of the mug and the bottle go `around` them. These numbers are read from the printer's own pictures of a
+ * numbered drawing: it covers `turn` degrees, and its places `front` and `back` (from 0 to 1) are what one sees with the
+ * handle on the right and on the left. The bottle has a bare strip of 4 mm where the two ends of its drawing meet, at the
+ * back. The horizon is at `ground`, from the top of the drawing to its foot.
  *
  * The card is drawn at twice its size, or the words of the designs would be too small to read. Its sheet is 1.7 mm larger
  * than the card on every side, which the printer cuts off.
  */
 export const GIFTS = {
-  mug: { label: "Mug", name: "Star map mug", spec: "Ceramic mug, 11 oz (325 ml), black inside", w: 228.6, h: 88.9, drawn: 1, price: 3900, around: { front: 0.789, back: 0.211, turn: 311 } },
+  mug: { label: "Mug", name: "Star map mug", spec: "Ceramic mug, 11 oz (325 ml), black inside", w: 228.6, h: 88.9, drawn: 1, price: 3900, around: { front: 0.789, back: 0.211, turn: 311, ground: 0.745 } },
+  bottle: { label: "Bottle", name: "Star map bottle", spec: "Stainless steel water bottle, 17 oz (500 ml)", w: 216.5, h: 133.95, drawn: 1, price: 6900, around: { front: 0.5, back: 0, turn: 354, ground: 0.6 } },
   card: { label: "Card", name: "Star map card", spec: "Folded card, 4 × 6 in, with its envelope", w: 210, h: 311.9, drawn: 2, price: 1400, around: null },
 } as const;
+/** The bottles are black or white, and so is what their drawings are made on: this colour is not printed. */
+export const STEEL: Record<StyleKey, string> = { night: "#000000", paper: "#ffffff" };
 /** What is cut off the sheet of a card on each side, in the same doubled mm. */
 export const TRIM = { x: 3.4, y: 3.55 } as const;
 /**
@@ -59,12 +63,22 @@ export const SHIPPING = {
   countries: ["CA", "US"] as const,
   where: "Canada and the United States",
 };
-/** What the printer (Printful) calls each product. Only their black 12 × 18 frame is made in Canada; oak and white come from the United States. */
+/**
+ * What reaches Canada from another country, by the printer's own rates, and what customs may then ask for at the door.
+ * Each one goes on after "For an address in Canada, ". Bottles and cards leave from Latvia one day and from the United States
+ * the next. Everything else leaves from Canada, and whatever goes to the United States leaves from there.
+ */
+export const ABROAD = {
+  frame: "oak and white frames come from the United States, so customs may ask for taxes at the door.",
+  bottle: "the bottle comes from Europe or the United States: order about three weeks ahead. Customs often ask for taxes and a fee at the door, about $20.",
+  card: "cards come from Europe or the United States: order about two weeks ahead. Customs may ask for taxes at the door on more than one.",
+} as const;
+/** What the printer (Printful) calls each product. */
 const VARIANTS: Record<SizeKey, Partial<Record<FrameKey, number>>> = {
   "12x18": { none: 3876, black: 4398, oak: 15026, white: 10752 },
   a3: { none: 48504 },
 };
-const GIFT_VARIANTS: Record<GiftKey, number> = { mug: 11051, card: 14457 };
+const GIFT_VARIANTS: Record<GiftKey, Record<StyleKey, number>> = { mug: { night: 11051, paper: 11051 }, bottle: { night: 16030, paper: 10798 }, card: { night: 14457, paper: 14457 } };
 export const MAX_LINES = 8;
 export const MAX_QTY = 10;
 
@@ -103,7 +117,7 @@ export const isGift = (on: unknown): on is GiftKey => typeof on === "string" && 
 /** The surface a design is laid out on, in mm: the paper, or the printed part of a gift. */
 export const areaOf = (p: Thing) => ({ w: thing(p).w, h: thing(p).h });
 /** Where a drawing that goes all around faces the holder, and what is seen from the other side. */
-export const facesOf = (p: Pick<Poster, "on">) => (p.on === "poster" ? null : GIFTS[p.on].around) ?? { front: 0.5, back: 0, turn: 360 };
+export const facesOf = (p: Pick<Poster, "on">) => (p.on === "poster" ? null : GIFTS[p.on].around) ?? { front: 0.5, back: 0, turn: 360, ground: 0.745 };
 /** Does the drawing go all around, with the horizon along the bottom? */
 export const goesAround = (on: ProductKey) => on !== "poster" && GIFTS[on].around !== null;
 
@@ -124,14 +138,15 @@ const SERIF = [24, 26, 30, 53, 42, 58, 71, 15, 31, 31, 45, 40, 23, 33, 21, 35, 4
 /** Width of a text in that serif, in ems; letters it does not know count as wide ones. */
 export const serifEms = (s: string) => Math.max(1, [...s.normalize("NFD").replace(/[\u0300-\u036f]/g, "")].reduce((n, ch) => n + (SERIF[ch.charCodeAt(0) - 32] ?? (ch > "\u2e80" ? 105 : 93)) / 100, 0));
 
-/** A title on up to `most` lines `lead` ems apart, broken where the letters can be largest, without a "&" left on its own. */
-export function breakTitle(title: string, most: number, W: number, H: number, max: number, lead: number) {
+/** A title on up to `most` lines `lead` ems apart, broken where the letters can be largest, without a "&" left on its own. `even` also looks for lines of about the same length. */
+export function breakTitle(title: string, most: number, W: number, H: number, max: number, lead: number, even = false) {
   const words = title.split(" ");
   let best = { lines: [title], size: 0 }, top = 0;
   const go = (i: number, lines: string[]) => {
     if (i === words.length) {
       const size = Math.min(max, W / Math.max(...lines.map(serifEms)), H / (lines.length * lead));
-      const score = size * (1.06 - 0.06 * lines.length) * (lines.length > 1 && lines.some((l) => l.length < 3) ? 0.85 : 1);
+      const long = lines.map(serifEms), same = even ? 0.88 + (0.12 * Math.min(...long)) / Math.max(...long) : 1;
+      const score = size * (1.06 - 0.06 * lines.length) * (lines.length > 1 && lines.some((l) => l.length < 3) ? 0.85 : 1) * same;
       if (score > top) [best, top] = [{ lines, size }, score];
       return;
     }
@@ -181,8 +196,8 @@ export function printPixels(p: Thing) {
 }
 
 export const posterPrice = (p: Thing & Pick<Poster, "frame">) => thing(p).price + FRAMES[p.frame].price;
-export function variantOf(p: Pick<Poster, "size" | "frame" | "on">): number {
-  if (p.on !== "poster") return GIFT_VARIANTS[p.on];
+export function variantOf(p: Pick<Poster, "size" | "frame" | "on" | "style">): number {
+  if (p.on !== "poster") return GIFT_VARIANTS[p.on][p.style];
   const id = VARIANTS[p.size][p.frame];
   if (!id) throw new Error(`the printer has no ${p.size} with frame ${p.frame}`);
   return id;
@@ -208,6 +223,7 @@ export const productName = (p: Pick<Poster, "on" | "title">) => `${p.on === "pos
 /** "12 × 18 in, atlas design, night colours, oak frame" */
 export function posterSpec(p: Pick<Poster, "size" | "style" | "frame" | "design" | "on" | "note">): string {
   if (p.on === "mug") return `${GIFTS.mug.spec}, ${p.style === "night" ? "night sky" : "white sky"}`;
+  if (p.on === "bottle") return `${GIFTS.bottle.spec}, ${p.style === "night" ? "black" : "white"}`;
   const look = `${DESIGNS[p.design].label.toLowerCase()} design, ${p.style} colours`;
   if (p.on === "card") return `${GIFTS.card.spec}, ${look}, ${p.note ? "your message inside" : "blank inside"}`;
   return `${SIZES[p.size].label}, ${look}, ${p.frame === "none" ? "no frame" : `${FRAMES[p.frame].label.toLowerCase()} frame`}`;

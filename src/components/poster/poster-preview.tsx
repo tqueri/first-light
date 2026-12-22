@@ -131,6 +131,10 @@ function watermark(g: CanvasRenderingContext2D, W: number, H: number, dark: bool
 /** The two grounds of a drawing, at `k` pixels per mm, and whether each is dark: the marks have to show on both, and the sky may be a dark one on light paper or the reverse. */
 function grounds(p: Poster, k: number, W: number, H: number): [Path2D, boolean][] {
   const all = new Path2D(), part = new Path2D(), disc = !goesAround(p.on);
+  if (p.on === "bottle") {
+    all.rect(0, 0, W, H);
+    return [[all, p.style === "night"]];
+  }
   if (disc) {
     const { R, cx, cy } = discOf(p);
     part.arc(cx * k, cy * k, R * k, 0, 2 * Math.PI);
@@ -159,7 +163,7 @@ export function useDrawing(poster: Poster, px: number, show: (art: HTMLCanvasEle
         for (const [area, dark] of plain || side !== "front" ? [] : grounds(frontOf(poster), px / w, px, H)) {
           g.save();
           g.clip(area, "evenodd");
-          // the shine of a mug makes them stand out more
+          // the shine of a mug makes them stand out more, and so does black steel
           watermark(g, px, H, dark, goesAround(poster.on) ? 0.7 : 1);
           g.restore();
         }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useState } from "react";
-import { areaOf, posterDate, posterSpec, printPixels, SIZES, type Poster, type Side } from "@/lib/poster";
+import { areaOf, posterDate, posterSpec, printPixels, SIZES, STEEL, type Poster, type Side } from "@/lib/poster";
 import { CardPage } from "./card-pages";
 import { PosterSvg } from "./poster-svg";
 
@@ -11,7 +11,7 @@ export function PrintSheet({ poster, side = "front", links = [] }: { poster: Pos
   const { w, h } = areaOf(poster), label = poster.on === "poster" ? SIZES[poster.size].label : poster.on === "card" ? "4 × 6 in" : `${w} × ${h} mm`;
   const { w: pw, h: ph } = printPixels(poster).css;
   // no colour at all behind a drawing for something white, like the inside and the back of a card
-  const page = side !== "front" ? "#ffffff" : poster.style === "night" ? "#070a14" : poster.on === "mug" ? "#ffffff" : "#fbf8f1";
+  const page = side !== "front" ? "#ffffff" : poster.on === "bottle" ? STEEL[poster.style] : poster.style === "night" ? "#070a14" : poster.on === "mug" ? "#ffffff" : "#fbf8f1";
   const done = useCallback(() => {
     document.fonts.ready.then(() => setReady(true));
   }, []);

@@ -15,8 +15,8 @@ export const NAV = [
 /** The menu bar: a few direct links, the rest in two groups. Everything in NAV has to appear in one of them. */
 type Href = (typeof NAV)[number]["href"];
 const pick = (...hrefs: Href[]) => hrefs.map((h) => NAV.find((n) => n.href === h)!);
-/** The shop opens the page where one makes a poster, a mug or a card, which belongs to it. */
-export const SHOP = { href: "/shop", label: "Shop", blurb: "The sky on your date, on posters, mugs and cards", also: "/poster" } as const;
+/** The shop opens the page where one makes a poster, a mug, a bottle or a card, which belongs to it. */
+export const SHOP = { href: "/shop", label: "Shop", blurb: "The sky on your date, on posters, mugs, bottles and cards", also: "/poster" } as const;
 export const MENU = {
   direct: pick("/sky", "/tonight", "/gallery"),
   groups: [

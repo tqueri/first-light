@@ -13,6 +13,7 @@ import { raDecToVec } from "@/lib/sky-math";
 import { altAz } from "@/lib/tonight";
 import { SERIF, serif } from "./fonts";
 import { Atlas } from "./poster-atlas";
+import { Bottle } from "./poster-bottle";
 import { FullSky } from "./poster-full";
 import { lookAround, Round } from "./poster-round";
 import { Bold, Dome } from "./poster-words";
@@ -75,25 +76,30 @@ function lookUp(x: number, y: number): [number, number, number] | null {
   const X = x * 2 - 1, Y = y * 2 - 1, q = X * X + Y * Y, u = (1 - q) / (1 + q);
   return q > 1.01 ? null : [-Y * (1 + u), X * (1 + u), u];
 }
+/** How bright the Milky Way is where one looks (north, west, up), from 0 to 1. */
+export function glowAt(src: ImageData, r: number[][]): (look: [number, number, number]) => number {
+  const { width: W, height: H, data } = src;
+  const at = (i: number, j: number) => {
+    const o = (Math.max(0, Math.min(H - 1, j)) * W + ((i % W) + W) % W) * 4;
+    return (data[o] + data[o + 1] + data[o + 2]) / 765;
+  };
+  return ([n, w, u]) => {
+    const x = r[0][0] * n + r[0][1] * w + r[0][2] * u, y = r[1][0] * n + r[1][1] * w + r[1][2] * u, z = r[2][0] * n + r[2][1] * w + r[2][2] * u;
+    const a = (((Math.atan2(y, x) / (2 * Math.PI)) % 1) + 1) % 1 * W - 0.5, b = (0.5 - Math.asin(Math.max(-1, Math.min(1, z))) / Math.PI) * H - 0.5;
+    const i0 = Math.floor(a), j0 = Math.floor(b), fx = a - i0, fy = b - j0;
+    return (at(i0, j0) * (1 - fx) + at(i0 + 1, j0) * fx) * (1 - fy) + (at(i0, j0 + 1) * (1 - fx) + at(i0 + 1, j0 + 1) * fx) * fy;
+  };
+}
 /** The Milky Way under the map, as a picture `pw` by `ph` pixels with a transparent background. */
 function paintGlow(src: ImageData, r: number[][], pw: number, ph: number, ink: boolean, look: (x: number, y: number) => [number, number, number] | null): string {
   const c = document.createElement("canvas");
   c.width = pw;
   c.height = ph;
-  const g = c.getContext("2d")!, out = g.createImageData(pw, ph), { width: W, height: H, data } = src;
-  const at = (i: number, j: number) => {
-    const o = (Math.max(0, Math.min(H - 1, j)) * W + ((i % W) + W) % W) * 4;
-    return (data[o] + data[o + 1] + data[o + 2]) / 765;
-  };
+  const g = c.getContext("2d")!, out = g.createImageData(pw, ph), bright = glowAt(src, r);
   for (let j = 0; j < ph; j++) for (let i = 0; i < pw; i++) {
     const v = look((i + 0.5) / pw, (j + 0.5) / ph);
     if (!v || v[2] < -0.1) continue;
-    const [n, w, u] = v;
-    const x = r[0][0] * n + r[0][1] * w + r[0][2] * u, y = r[1][0] * n + r[1][1] * w + r[1][2] * u, z = r[2][0] * n + r[2][1] * w + r[2][2] * u;
-    const a = (((Math.atan2(y, x) / (2 * Math.PI)) % 1) + 1) % 1 * W - 0.5, b = (0.5 - Math.asin(Math.max(-1, Math.min(1, z))) / Math.PI) * H - 0.5;
-    const i0 = Math.floor(a), j0 = Math.floor(b), fx = a - i0, fy = b - j0;
-    const l = (at(i0, j0) * (1 - fx) + at(i0 + 1, j0) * fx) * (1 - fy) + (at(i0, j0 + 1) * (1 - fx) + at(i0 + 1, j0 + 1) * fx) * fy;
-    const o = (j * pw + i) * 4;
+    const l = bright(v), o = (j * pw + i) * 4;
     out.data[o] = ink ? 38 : 214;
     out.data[o + 1] = ink ? 52 : 222;
     out.data[o + 2] = ink ? 92 : 255;
@@ -120,8 +126,9 @@ export function PosterSvg({ poster, print = false, className, onReady }: { poste
   const [failed, setFailed] = useState(false);
   const [band, setBand] = useState<{ key: string; url: string } | null>(null);
   const [moon, setMoon] = useState<ImageData | null>(null);
+  const [milky, setMilky] = useState<ImageData | null>(null);
   const { t, lat, lon, style, on, size } = p, id = `poster${useId().replace(/\W/g, "")}`;
-  const design = goesAround(p.on) ? "round" : p.design, { w: W, h: H } = areaOf(p);
+  const steel = p.on === "bottle", design = goesAround(p.on) ? "round" : p.design, { w: W, h: H } = areaOf(p);
   const key = `${t},${lat},${lon},${style},${p.on},${p.design}`, rich = design !== "simple", ink = discStyle(p) === "paper", px = GLOW[design][print ? 1 : 0];
 
   useEffect(() => {
@@ -133,6 +140,16 @@ export function PosterSvg({ poster, print = false, className, onReady }: { poste
     };
   }, [rich]);
   useEffect(() => {
+    if (!steel) return;
+    let live = true;
+    loadGlow().then((d) => live && setMilky(d), () => live && setFailed(true));
+    return () => {
+      live = false;
+    };
+  }, [steel]);
+  useEffect(() => {
+    // the bottle's drawing makes its own out of dots
+    if (steel) return;
     let live = true;
     // waits a moment, so that dragging through times stays smooth
     const id = setTimeout(() => {
@@ -144,8 +161,8 @@ export function PosterSvg({ poster, print = false, className, onReady }: { poste
       live = false;
       clearTimeout(id);
     };
-  }, [key, t, lat, lon, ink, print, px, design, W, H, on, size]);
-  const ready = !!sky && band?.key === key && (!rich || !!moon);
+  }, [key, t, lat, lon, ink, print, px, design, W, H, on, size, steel]);
+  const ready = !!sky && (steel ? !!milky : band?.key === key) && (!rich || !!moon);
   useEffect(() => {
     if (ready) onReady?.();
   }, [ready, onReady]);
@@ -216,7 +233,7 @@ export function PosterSvg({ poster, print = false, className, onReady }: { poste
     const Rich = RICH[design];
     return (
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio={print ? "xMidYMid slice" : undefined} role="img" aria-label={caption} className={className} style={{ fontFamily: "var(--font-geist), sans-serif", display: "block" }}>
-        <Rich p={p} sky={sky} band={band?.key === key ? band.url : null} moon={moon} id={id} print={print} />
+        {steel ? <Bottle p={p} sky={sky} milky={milky} moon={moon} id={id} print={print} /> : <Rich p={p} sky={sky} band={band?.key === key ? band.url : null} moon={moon} id={id} print={print} />}
         {!sky && missing}
       </svg>
     );

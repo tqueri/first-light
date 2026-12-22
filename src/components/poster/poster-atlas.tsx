@@ -22,8 +22,8 @@ const LIGHT: Record<string, number> = { "Alpha Centauri": 4.4, Sirius: 8.6, Proc
 /** A four-pointed star around (0, 0). */
 export const spark = (r: number, x = 0, y = 0) => `M${n2(x)} ${n2(y - r)}Q${n2(x)} ${n2(y)} ${n2(x + r)} ${n2(y)}Q${n2(x)} ${n2(y)} ${n2(x)} ${n2(y + r)}Q${n2(x)} ${n2(y)} ${n2(x - r)} ${n2(y)}Q${n2(x)} ${n2(y)} ${n2(x)} ${n2(y - r)}Z`;
 
-/** The real Moon (NASA's map of it) lit as it was `phase` degrees after new Moon; south up below the equator. */
-export function paintMoon(src: ImageData, phase: number, south: boolean, px: number, ink: boolean): string {
+/** The real Moon (NASA's map of it) lit as it was `phase` degrees after new Moon; south up below the equator. `night` is the colour of its dark part. */
+export function paintMoon(src: ImageData, phase: number, south: boolean, px: number, ink: boolean, night = ink ? [38, 46, 80] : [26, 33, 58]): string {
   const c = document.createElement("canvas");
   c.width = c.height = px;
   const g = c.getContext("2d")!, out = g.createImageData(px, px), { width: W, height: H, data } = src;
@@ -37,8 +37,8 @@ export function paintMoon(src: ImageData, phase: number, south: boolean, px: num
     const s = (Math.min(H - 1, Math.floor((0.5 - lat / Math.PI) * H)) * W + (((Math.floor((lon / (2 * Math.PI) + 0.5) * W) % W) + W) % W)) * 4;
     // the edge between day and night is a little soft, as in a small telescope
     const day = Math.max(0, Math.min(1, (x * lx + z * lz) / 0.16 + 0.25)), v = Math.min(1, ((data[s] + data[s + 1] + data[s + 2]) / 765) * 1.75 + 0.12);
-    const light = ink ? [244, 240, 228] : [250, 246, 234], dark = ink ? [38, 46, 80] : [26, 33, 58];
-    for (let k = 0; k < 3; k++) out.data[o + k] = dark[k] + (light[k] * v - dark[k]) * day;
+    const light = ink ? [244, 240, 228] : [250, 246, 234];
+    for (let k = 0; k < 3; k++) out.data[o + k] = night[k] + (light[k] * v - night[k]) * day;
     out.data[o + 3] = 255 * Math.min(1, (1 - Math.sqrt(q)) * px * 0.5 + 0.15);
   }
   g.putImageData(out, 0, 0);
@@ -47,13 +47,13 @@ export function paintMoon(src: ImageData, phase: number, south: boolean, px: num
 
 type Projected = (ra: number, dec: number) => [number, number, number];
 export type Bright = { x: number; y: number; size: number; color: string; mag: number };
-/** The stars in mm around the zenith: the bright ones apart, with their colours; the rest as one path per size. */
-export function plotStars(sky: SkyData, at: Projected, R: number, look: { star: string; night: boolean }, scale = 1) {
+/** The stars in mm around the zenith: the bright ones apart, with their colours; the rest as one path per size, none smaller than `least`. */
+export function plotStars(sky: SkyData, at: Projected, R: number, look: { star: string; night: boolean }, scale = 1, least = 0) {
   const steps = new Map<number, string>(), bright: Bright[] = [];
   for (const [ra, dec, mag, bv] of sky.stars) {
     const [x, y, u] = at(ra, dec);
     if (u < 0) continue;
-    const size = Math.round(Math.max(0.16, 0.2 + Math.max(0, 5.6 - mag) ** 1.45 * 0.1) * scale * 20) / 20;
+    const size = Math.round(Math.max(least, Math.max(0.16, 0.2 + Math.max(0, 5.6 - mag) ** 1.45 * 0.1) * scale) * 20) / 20;
     if (mag < 3.1) {
       const [red, green, blue] = bvToRgb(bv).map((v) => Math.round((v * 0.72 + 0.28) * 255));
       bright.push({ x: x * R, y: y * R, size, mag, color: look.night ? `rgb(${red} ${green} ${blue})` : look.star });
