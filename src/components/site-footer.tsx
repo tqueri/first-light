@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { NAV, POSTERS } from "@/lib/nav";
+import { NAV, SHOP } from "@/lib/nav";
 import { CONTACT, SELLER } from "@/lib/poster";
 import { MirrorLogo } from "./mirror-logo";
 
@@ -17,14 +17,14 @@ export function SiteFooter() {
             NASA, ESA, CSA or STScI.
           </p>
           <p className="mt-4 max-w-sm text-sm leading-relaxed text-muted">
-            Posters are sold and printed by {SELLER}. Questions:{" "}
+            Posters and mugs are sold and printed by {SELLER}. Questions:{" "}
             <a href={`mailto:${CONTACT}`} className="link-underline text-fg-2 hover:text-fg">{CONTACT}</a>
           </p>
         </div>
         <div className="md:col-span-3">
           <p className="eyebrow mb-4">Explore</p>
           <ul className="grid grid-cols-2 gap-y-2 text-sm md:grid-cols-1">
-            {[POSTERS, ...NAV].map((n) => (
+            {[SHOP, ...NAV].map((n) => (
               <li key={n.href}>
                 <Link href={n.href} className="link-underline text-fg-2 hover:text-fg">
                   {n.label}

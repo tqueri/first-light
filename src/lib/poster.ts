@@ -1,5 +1,5 @@
 /**
- * "The sky on your date" posters: what one poster holds, what it costs, and the short code it travels as (in the cart,
+ * "The sky on your date": what one poster or gift holds, what it costs, and the short code it travels as (in the cart,
  * in the Stripe order and in the print link). Shared by the browser and the server, which checks everything again.
  */
 
@@ -10,7 +10,7 @@ export const CONTACT = "david@studiogarden.ca";
 /** The shop's two promises, said the same way everywhere. */
 export const PROMISE = {
   time: "Printed and shipped within 5 business days",
-  replace: "If your poster arrives damaged, or we made a mistake, we send you a new one for free",
+  replace: "If something arrives damaged, or we made a mistake, we send you a new one for free",
 } as const;
 export const CURRENCY = "cad";
 
@@ -19,6 +19,14 @@ export const SIZES = {
   "12x18": { label: "12 × 18 in", w: 304.8, h: 457.2, price: 5900, framed: true },
   // the printer has no frame of this size
   a3: { label: "A3 (29.7 × 42 cm)", w: 297, h: 420, price: 5900, framed: false },
+} as const;
+/**
+ * What else the same sky goes on. The size is that of the printed part in mm, as the printer gives it. The rest is read
+ * from the printer's own pictures of a numbered drawing: the drawing covers `turn` degrees of the mug, and its places
+ * `front` and `back` (from 0 to 1) are what one sees with the handle on the right and on the left.
+ */
+export const GIFTS = {
+  mug: { label: "Mug", name: "Star map mug", spec: "Ceramic mug, 11 oz (325 ml), black inside", w: 228.6, h: 88.9, price: 3900, front: 0.789, back: 0.211, turn: 311 },
 } as const;
 /**
  * Ways to draw the same sky: a title so large that it crosses the edge of the sky, a plate from an old star atlas, a sky
@@ -46,6 +54,7 @@ const VARIANTS: Record<SizeKey, Partial<Record<FrameKey, number>>> = {
   "12x18": { none: 3876, black: 4398, oak: 15026, white: 10752 },
   a3: { none: 48504 },
 };
+const GIFT_VARIANTS: Record<GiftKey, number> = { mug: 11051 };
 export const MAX_LINES = 8;
 export const MAX_QTY = 10;
 
@@ -53,6 +62,8 @@ export type SizeKey = keyof typeof SIZES;
 export type StyleKey = "night" | "paper";
 export type FrameKey = keyof typeof FRAMES;
 export type DesignKey = keyof typeof DESIGNS;
+export type GiftKey = keyof typeof GIFTS;
+export type ProductKey = "poster" | GiftKey;
 
 export type Poster = {
   /** moment shown, ms since 1970 (whole minutes) */
@@ -71,7 +82,17 @@ export type Poster = {
   webb: string;
   frame: FrameKey;
   design: DesignKey;
+  /** what it is printed on; size, frame and design only mean something for a poster */
+  on: ProductKey;
 };
+
+type Thing = Pick<Poster, "size" | "on">;
+const thing = (p: Thing) => (p.on === "poster" ? SIZES[p.size] : GIFTS[p.on]);
+export const isGift = (on: unknown): on is GiftKey => typeof on === "string" && Object.hasOwn(GIFTS, on);
+/** The surface a design is laid out on, in mm: the paper, or the printed part of a gift. */
+export const areaOf = (p: Thing) => ({ w: thing(p).w, h: thing(p).h });
+/** Where a drawing that goes all around faces the holder, and what is seen from the other side. */
+export const facesOf = (p: Pick<Poster, "on">) => (p.on === "poster" ? { front: 0.5, back: 0 } : GIFTS[p.on]);
 
 /** Rough width of a text in ems, on the generous side, to keep long ones inside the poster. */
 export const ems = (s: string) => [...s].reduce((n, ch) => n + (/[ .,'’:;!|iljtfrI()-]/.test(ch) ? 0.34 : /[mwMW@%—]/.test(ch) ? 0.92 : /[A-Z0-9]/.test(ch) || ch > "\u2e80" ? 0.7 : 0.57), 0);
@@ -106,8 +127,8 @@ type Words = Partial<Pick<Poster, "title" | "note" | "place">>;
  * The "Bold" design: where its title and its sky are, in mm. The sky always reaches into the first line. The sheet cuts
  * it on the right, but only what stood lower than 9 degrees in the west: the evening's planets and young Moon stay.
  */
-export function boldLayout(p: Pick<Poster, "size"> & Words) {
-  const { w: W, h: H } = SIZES[p.size], m = 20, foot = H - 21, lead = 0.84;
+export function boldLayout(p: Thing & Words) {
+  const { w: W, h: H } = areaOf(p), m = 20, foot = H - 21, lead = 0.84;
   const { lines, size } = breakTitle(p.title || p.place || "The night we met", 3, W - 2 * m, H * 0.5, W * 0.4, lead);
   const last = foot - (p.note ? 34 : 19) - dropOf(lines.at(-1)!, size), base = lines.map((_, i) => last - (lines.length - 1 - i) * size * lead);
   const end = base[0] - size * 0.2, R = Math.min(W * 0.5, Math.max(W * 0.47, (end - m) / 2));
@@ -118,8 +139,8 @@ export function boldLayout(p: Pick<Poster, "size"> & Words) {
 export const discStyle = (p: Pick<Poster, "design" | "style">): StyleKey => (p.design === "dome" || (p.design === "bold" && p.style === "paper") ? "night" : p.design === "bold" ? "paper" : p.style);
 
 /** The circle of the sky on the paper, in mm. */
-export function discOf(p: Pick<Poster, "size" | "design"> & Words) {
-  const { w, h } = SIZES[p.size];
+export function discOf(p: Thing & Pick<Poster, "design"> & Words) {
+  const { w, h } = areaOf(p);
   if (p.design === "bold") return boldLayout(p);
   // wider than the sheet; the zenith is on it, and the southern horizon is its lower edge
   if (p.design === "dome") return { R: w * 0.72, cx: w / 2, cy: h * 0.655 - w * 0.72 };
@@ -129,15 +150,16 @@ export function discOf(p: Pick<Poster, "size" | "design"> & Words) {
 }
 
 /** The print file at 300 dots per inch, and the size of the sheet on the print page in CSS pixels (print-sheet.tsx). */
-export function printPixels(p: Pick<Poster, "size">) {
-  const { w, h } = SIZES[p.size];
+export function printPixels(p: Thing) {
+  const { w, h } = thing(p);
   // whole pixels, rounded up: A3 is then 0.2 mm larger than the paper, and no white hair shows at its edge
   const css = (mm: number) => Math.ceil((mm / 25.4) * 96 - 0.01), dots = (mm: number) => Math.round((mm / 25.4) * 300);
   return { w: dots(w), h: dots(h), css: { w: css(w), h: css(h) } };
 }
 
-export const posterPrice = (p: Pick<Poster, "size" | "frame">) => SIZES[p.size].price + FRAMES[p.frame].price;
-export function variantOf(p: Pick<Poster, "size" | "frame">): number {
+export const posterPrice = (p: Thing & Pick<Poster, "frame">) => thing(p).price + FRAMES[p.frame].price;
+export function variantOf(p: Pick<Poster, "size" | "frame" | "on">): number {
+  if (p.on !== "poster") return GIFT_VARIANTS[p.on];
   const id = VARIANTS[p.size][p.frame];
   if (!id) throw new Error(`the printer has no ${p.size} with frame ${p.frame}`);
   return id;
@@ -147,7 +169,7 @@ export type Priced = { qty: number; unit: number; /** how many of them cost less
  * What a whole cart costs, the same sum for the cart page and for Stripe: each line, what the reduction takes off, and
  * delivery. `missing` is what still has to be added for delivery to be free.
  */
-export function totalOf(lines: { poster: Pick<Poster, "size" | "frame">; qty: number }[]) {
+export function totalOf(lines: { poster: Thing & Pick<Poster, "frame">; qty: number }[]) {
   let first = true, list = 0;
   const rows = lines.map(({ poster, qty }): Priced => {
     const unit = posterPrice(poster), lessUnit = Math.round(unit * (1 - SECOND.off)), less = poster.frame === "none" ? 0 : first ? qty - 1 : qty;
@@ -158,8 +180,10 @@ export function totalOf(lines: { poster: Pick<Poster, "size" | "frame">; qty: nu
   const goods = rows.reduce((n, r) => n + r.amount, 0), missing = Math.max(0, SHIPPING.freeFrom - goods);
   return { rows, list, goods, saved: list - goods, missing, delivery: missing ? { label: "Delivery", price: SHIPPING.price } : { label: "Free delivery", price: 0 } };
 }
+/** "Star map mug: The night we met" */
+export const productName = (p: Pick<Poster, "on" | "title">) => `${p.on === "poster" ? "Star map poster" : GIFTS[p.on].name}${p.title ? `: ${p.title}` : ""}`;
 /** "12 × 18 in, atlas design, night colours, oak frame" */
-export const posterSpec = (p: Pick<Poster, "size" | "style" | "frame" | "design">) => `${SIZES[p.size].label}, ${DESIGNS[p.design].label.toLowerCase()} design, ${p.style} colours, ${p.frame === "none" ? "no frame" : `${FRAMES[p.frame].label.toLowerCase()} frame`}`;
+export const posterSpec = (p: Pick<Poster, "size" | "style" | "frame" | "design" | "on">) => p.on !== "poster" ? `${GIFTS[p.on].spec}, ${p.style === "night" ? "night sky" : "white sky"}` : `${SIZES[p.size].label}, ${DESIGNS[p.design].label.toLowerCase()} design, ${p.style} colours, ${p.frame === "none" ? "no frame" : `${FRAMES[p.frame].label.toLowerCase()} frame`}`;
 
 export const LIMITS = { title: 32, note: 70, place: 36, webb: 40 } as const;
 const FIRST = Date.UTC(1900, 0, 1), LAST = Date.UTC(2100, 0, 1);
@@ -178,8 +202,12 @@ export function checkPoster(x: unknown): Poster | null {
   let frame = p.frame ?? "none";
   const design = p.design ?? "simple";
   if (typeof frame !== "string" || !Object.hasOwn(FRAMES, frame) || typeof design !== "string" || !Object.hasOwn(DESIGNS, design)) return null;
+  // codes of posters do not say so
+  const on = p.on ?? "poster";
+  if (on !== "poster" && !isGift(on)) return null;
+  const gift = on !== "poster";
   // carts from before may hold a frame that is not made in that size
-  if (!SIZES[p.size as SizeKey].framed) frame = "none";
+  if (gift || !SIZES[p.size as SizeKey].framed) frame = "none";
   try {
     new Intl.DateTimeFormat("en", { timeZone: p.tz });
   } catch {
@@ -187,14 +215,14 @@ export function checkPoster(x: unknown): Poster | null {
   }
   return {
     t: Math.round((p.t as number) / 60_000) * 60_000, tz: p.tz, lat: p.lat as number, lon: p.lon as number,
-    place: text(p.place, LIMITS.place), title: text(p.title, LIMITS.title), note: text(p.note, LIMITS.note),
-    style: p.style, size: p.size as SizeKey, names: p.names === true, webb: text(p.webb, LIMITS.webb), frame: frame as FrameKey, design: design as DesignKey,
+    place: text(p.place, LIMITS.place), title: text(p.title, LIMITS.title), note: gift ? "" : text(p.note, LIMITS.note),
+    style: p.style, size: gift ? "12x18" : (p.size as SizeKey), names: p.names === true, webb: gift ? "" : text(p.webb, LIMITS.webb), frame: frame as FrameKey, design: gift ? "simple" : (design as DesignKey), on,
   };
 }
 
 /** One poster as URL-safe text. Stripe keeps at most 500 characters per field, so this has to stay short. */
 export function encodePoster(p: Poster): string {
-  const row = [p.t / 60_000, p.tz, +p.lat.toFixed(2), +p.lon.toFixed(2), p.place, p.title, p.note, p.style === "night" ? 1 : 0, p.size, p.names ? 1 : 0, p.webb, ...(p.design === "simple" ? (p.frame === "none" ? [] : [p.frame]) : [p.frame, p.design])];
+  const row = [p.t / 60_000, p.tz, +p.lat.toFixed(2), +p.lon.toFixed(2), p.place, p.title, p.note, p.style === "night" ? 1 : 0, p.size, p.names ? 1 : 0, p.webb, ...(p.on !== "poster" ? [p.frame, p.design, p.on] : p.design === "simple" ? (p.frame === "none" ? [] : [p.frame]) : [p.frame, p.design])];
   const bytes = new TextEncoder().encode(JSON.stringify(row));
   let s = "";
   for (const b of bytes) s += String.fromCharCode(b);
@@ -204,7 +232,7 @@ export function decodePoster(code: string): Poster | null {
   try {
     const s = atob(code.replace(/-/g, "+").replace(/_/g, "/"));
     const r = JSON.parse(new TextDecoder().decode(Uint8Array.from(s, (c) => c.charCodeAt(0)))) as unknown[];
-    return checkPoster({ t: (r[0] as number) * 60_000, tz: r[1], lat: r[2], lon: r[3], place: r[4], title: r[5], note: r[6], style: r[7] === 1 ? "night" : "paper", size: r[8], names: r[9] === 1, webb: r[10], frame: r[11], design: r[12] });
+    return checkPoster({ t: (r[0] as number) * 60_000, tz: r[1], lat: r[2], lon: r[3], place: r[4], title: r[5], note: r[6], style: r[7] === 1 ? "night" : "paper", size: r[8], names: r[9] === 1, webb: r[10], frame: r[11], design: r[12], on: r[13] });
   } catch {
     return null;
   }

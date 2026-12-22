@@ -3,7 +3,7 @@
 /** The "Full sky" design: not a word, only what was above, from edge to edge. The zenith is the middle of the sheet. */
 import { Body, MoonPhase, Observer } from "astronomy-engine";
 import { useMemo } from "react";
-import { discOf, SIZES, type Poster } from "@/lib/poster";
+import { areaOf, discOf, type Poster } from "@/lib/poster";
 import { altAz } from "@/lib/tonight";
 import { BrightStars, Halo, paintMoon, plotLines, plotStars, spark } from "./poster-atlas";
 import { flat, frame, LOOK, PLANETS, project, type SkyData } from "./poster-svg";
@@ -12,7 +12,7 @@ import { flat, frame, LOOK, PLANETS, project, type SkyData } from "./poster-svg"
 const SCALE = 1.7;
 
 export function FullSky({ p, sky, band, moon, id, print }: { p: Poster; sky: SkyData | null; band: string | null; moon: ImageData | null; id: string; print: boolean }) {
-  const { t, lat, lon, style } = p, { w: W, h: H } = SIZES[p.size], { R, cx, cy } = discOf(p);
+  const { t, lat, lon, style } = p, { w: W, h: H } = areaOf(p), { R, cx, cy } = discOf(p);
   const c = LOOK[style], night = style === "night";
   const map = useMemo(() => {
     if (!sky) return null;

@@ -5,7 +5,7 @@ import { ChevronDown, ShoppingBag } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { MENU, POSTERS } from "@/lib/nav";
+import { MENU, SHOP } from "@/lib/nav";
 import { MirrorLogo } from "./mirror-logo";
 import { useCart } from "./poster/cart";
 
@@ -14,7 +14,7 @@ const isAt = (pathname: string, href: string) => pathname === href || pathname.s
 function CartLink() {
   const count = useCart().reduce((n, l) => n + l.qty, 0);
   return (
-    <Link href="/cart" aria-label={count ? `Cart, ${count} ${count === 1 ? "poster" : "posters"}` : "Cart, empty"} className="relative flex h-10 w-10 items-center justify-center rounded-full text-fg-2 transition hover:text-fg">
+    <Link href="/cart" aria-label={count ? `Cart, ${count} ${count === 1 ? "item" : "items"}` : "Cart, empty"} className="relative flex h-10 w-10 items-center justify-center rounded-full text-fg-2 transition hover:text-fg">
       <ShoppingBag className="h-5 w-5" strokeWidth={1.6} aria-hidden />
       {count > 0 && <span className="absolute right-0 top-0 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-gold px-1 text-[11px] font-medium tabular-nums text-ink">{count}</span>}
     </Link>
@@ -70,11 +70,11 @@ export function SiteNav() {
         </Link>
 
         <ul ref={bar} className="hidden items-center gap-1 lg:flex">
-          {[POSTERS, ...MENU.direct].map((item) => {
-            const active = isAt(pathname, item.href);
+          {[SHOP, ...MENU.direct].map((item) => {
+            const active = isAt(pathname, item.href) || (item === SHOP && isAt(pathname, SHOP.also));
             return (
               <li key={item.href}>
-                <Link href={item.href} className={clsx("relative block rounded-full px-3.5 py-2 text-sm transition-colors", item === POSTERS ? "text-gold hover:text-fg" : active ? "text-fg" : "text-fg-2 hover:text-fg")}>
+                <Link href={item.href} className={clsx("relative block rounded-full px-3.5 py-2 text-sm transition-colors", item === SHOP ? "text-gold hover:text-fg" : active ? "text-fg" : "text-fg-2 hover:text-fg")}>
                   {item.label}
                   {active && <span className="absolute inset-x-3.5 -bottom-[14px] h-px bg-gold" />}
                 </Link>
@@ -126,9 +126,9 @@ export function SiteNav() {
         // the header is fixed, so a menu taller than the screen has to scroll by itself (dvh: without the browser's bars)
         <div className="max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain border-t border-line bg-ink/95 px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur-xl lg:hidden">
           <ul>
-            {[POSTERS, ...MENU.direct].map((item) => (
+            {[SHOP, ...MENU.direct].map((item) => (
               <li key={item.href} className="border-b border-line">
-                <Link href={item.href} onClick={() => setOpenOn(null)} className={clsx("block py-3 text-2xl font-light tracking-tight", item === POSTERS && "text-gold")}>{item.label}</Link>
+                <Link href={item.href} onClick={() => setOpenOn(null)} className={clsx("block py-3 text-2xl font-light tracking-tight", item === SHOP && "text-gold")}>{item.label}</Link>
               </li>
             ))}
           </ul>

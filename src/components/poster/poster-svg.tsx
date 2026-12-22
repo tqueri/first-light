@@ -8,12 +8,13 @@
  */
 import { Body, Illumination, Observer, Rotation_EQJ_HOR } from "astronomy-engine";
 import { useEffect, useId, useMemo, useState } from "react";
-import { coords, discOf, discStyle, ems, posterDate, SIZES, type Poster } from "@/lib/poster";
+import { areaOf, coords, discOf, discStyle, ems, posterDate, productName, type Poster } from "@/lib/poster";
 import { raDecToVec } from "@/lib/sky-math";
 import { altAz } from "@/lib/tonight";
 import { serif } from "./fonts";
 import { Atlas } from "./poster-atlas";
 import { FullSky } from "./poster-full";
+import { lookAround, Round } from "./poster-round";
 import { Bold, Dome } from "./poster-words";
 
 const D2R = Math.PI / 180;
@@ -54,11 +55,14 @@ const loadGlow = () => loadPicture("/scale/sky-4k.webp"), loadMoon = () => loadP
 export function frame(p: Pick<Poster, "t" | "lat" | "lon">) {
   return Rotation_EQJ_HOR(new Date(p.t), new Observer(p.lat, p.lon, 0)).rot;
 }
+/** Where a star is from there: north, west, up. */
+export function local(r: number[][], ra: number, dec: number): [number, number, number] {
+  const v = raDecToVec(ra, dec), x = v[0], y = -v[2], z = v[1];
+  return [r[0][0] * x + r[1][0] * y + r[2][0] * z, r[0][1] * x + r[1][1] * y + r[2][1] * z, r[0][2] * x + r[1][2] * y + r[2][2] * z];
+}
 /** Stereographic, horizon at radius 1: keeps the shapes of the constellations. x right (west), y down (south). */
 export function project(r: number[][], ra: number, dec: number): [number, number, number] {
-  const v = raDecToVec(ra, dec), x = v[0], y = -v[2], z = v[1];
-  const n = r[0][0] * x + r[1][0] * y + r[2][0] * z, w = r[0][1] * x + r[1][1] * y + r[2][1] * z, u = r[0][2] * x + r[1][2] * y + r[2][2] * z;
-  const k = 1 / (1 + Math.max(u, -0.7));
+  const [n, w, u] = local(r, ra, dec), k = 1 / (1 + Math.max(u, -0.7));
   return [w * k, -n * k, u];
 }
 export const flat = (alt: number, az: number): [number, number] => {
@@ -66,24 +70,30 @@ export const flat = (alt: number, az: number): [number, number] => {
   return [-Math.sin(az * D2R) * k, -Math.cos(az * D2R) * k];
 };
 
-/** The Milky Way under the map, as a picture `px` wide with a transparent background. */
-function paintGlow(src: ImageData, r: number[][], px: number, ink: boolean): string {
+/** Which way (north, west, up) a point of the round map looks, both sides of its square from 0 to 1. */
+function lookUp(x: number, y: number): [number, number, number] | null {
+  const X = x * 2 - 1, Y = y * 2 - 1, q = X * X + Y * Y, u = (1 - q) / (1 + q);
+  return q > 1.01 ? null : [-Y * (1 + u), X * (1 + u), u];
+}
+/** The Milky Way under the map, as a picture `pw` by `ph` pixels with a transparent background. */
+function paintGlow(src: ImageData, r: number[][], pw: number, ph: number, ink: boolean, look: (x: number, y: number) => [number, number, number] | null): string {
   const c = document.createElement("canvas");
-  c.width = c.height = px;
-  const g = c.getContext("2d")!, out = g.createImageData(px, px), { width: W, height: H, data } = src;
+  c.width = pw;
+  c.height = ph;
+  const g = c.getContext("2d")!, out = g.createImageData(pw, ph), { width: W, height: H, data } = src;
   const at = (i: number, j: number) => {
     const o = (Math.max(0, Math.min(H - 1, j)) * W + ((i % W) + W) % W) * 4;
     return (data[o] + data[o + 1] + data[o + 2]) / 765;
   };
-  for (let j = 0; j < px; j++) for (let i = 0; i < px; i++) {
-    const X = ((i + 0.5) / px) * 2 - 1, Y = ((j + 0.5) / px) * 2 - 1, q = X * X + Y * Y;
-    if (q > 1.01) continue;
-    const u = (1 - q) / (1 + q), w = X * (1 + u), n = -Y * (1 + u);
+  for (let j = 0; j < ph; j++) for (let i = 0; i < pw; i++) {
+    const v = look((i + 0.5) / pw, (j + 0.5) / ph);
+    if (!v || v[2] < -0.1) continue;
+    const [n, w, u] = v;
     const x = r[0][0] * n + r[0][1] * w + r[0][2] * u, y = r[1][0] * n + r[1][1] * w + r[1][2] * u, z = r[2][0] * n + r[2][1] * w + r[2][2] * u;
     const a = (((Math.atan2(y, x) / (2 * Math.PI)) % 1) + 1) % 1 * W - 0.5, b = (0.5 - Math.asin(Math.max(-1, Math.min(1, z))) / Math.PI) * H - 0.5;
     const i0 = Math.floor(a), j0 = Math.floor(b), fx = a - i0, fy = b - j0;
     const l = (at(i0, j0) * (1 - fx) + at(i0 + 1, j0) * fx) * (1 - fy) + (at(i0, j0 + 1) * (1 - fx) + at(i0 + 1, j0 + 1) * fx) * fy;
-    const o = (j * px + i) * 4;
+    const o = (j * pw + i) * 4;
     out.data[o] = ink ? 38 : 214;
     out.data[o + 1] = ink ? 52 : 222;
     out.data[o + 2] = ink ? 92 : 255;
@@ -100,17 +110,18 @@ export const LOOK = {
 
 export const PLANETS = [Body.Mercury, Body.Venus, Body.Mars, Body.Jupiter, Body.Saturn];
 
-const RICH = { atlas: Atlas, bold: Bold, dome: Dome, full: FullSky };
+const RICH = { atlas: Atlas, bold: Bold, dome: Dome, full: FullSky, round: Round };
 /** Width of the Milky Way's picture, on the page and in print: larger where the sky is. */
-const GLOW = { bold: [760, 2400], atlas: [640, 2200], dome: [860, 2800], full: [1000, 3200], simple: [640, 2200] };
+const GLOW = { bold: [760, 2400], atlas: [640, 2200], dome: [860, 2800], full: [1000, 3200], simple: [640, 2200], round: [1100, 2700] };
 
 export function PosterSvg({ poster: p, print = false, className, onReady }: { poster: Poster; print?: boolean; className?: string; onReady?: () => void }) {
   const [sky, setSky] = useState<SkyData | null>(null);
   const [failed, setFailed] = useState(false);
   const [band, setBand] = useState<{ key: string; url: string } | null>(null);
   const [moon, setMoon] = useState<ImageData | null>(null);
-  const { t, lat, lon, style } = p, id = `poster${useId().replace(/\W/g, "")}`;
-  const key = `${t},${lat},${lon},${style},${p.design}`, rich = p.design !== "simple", ink = discStyle(p) === "paper", px = GLOW[p.design][print ? 1 : 0];
+  const { t, lat, lon, style, on, size } = p, id = `poster${useId().replace(/\W/g, "")}`;
+  const design = p.on === "poster" ? p.design : "round", { w: W, h: H } = areaOf(p);
+  const key = `${t},${lat},${lon},${style},${p.on},${p.design}`, rich = design !== "simple", ink = discStyle(p) === "paper", px = GLOW[design][print ? 1 : 0];
 
   useEffect(() => {
     let live = true;
@@ -125,20 +136,19 @@ export function PosterSvg({ poster: p, print = false, className, onReady }: { po
     // waits a moment, so that dragging through times stays smooth
     const id = setTimeout(() => {
       loadGlow().then((src) => {
-        if (live) setBand({ key, url: paintGlow(src, frame({ t, lat, lon }), px, ink) });
+        if (live) setBand({ key, url: paintGlow(src, frame({ t, lat, lon }), px, design === "round" ? Math.round((px * H) / W) : px, ink, design === "round" ? lookAround({ on, lat, size }) : lookUp) });
       }, () => live && setFailed(true));
     }, print ? 0 : 120);
     return () => {
       live = false;
       clearTimeout(id);
     };
-  }, [key, t, lat, lon, ink, print, px]);
+  }, [key, t, lat, lon, ink, print, px, design, W, H, on, size]);
   const ready = !!sky && band?.key === key && (!rich || !!moon);
   useEffect(() => {
     if (ready) onReady?.();
   }, [ready, onReady]);
 
-  const { w: W, h: H } = SIZES[p.size];
   const { R, cx, cy } = discOf(p);
   const c = LOOK[style];
 
@@ -198,11 +208,11 @@ export function PosterSvg({ poster: p, print = false, className, onReady }: { po
   const titleSize = fit(p.title, 31), noteSize = fit(p.note, 12.5);
   const webbLine = p.webb && `That day, the Webb telescope looked at ${p.webb}`;
   const top = cy + R + 34, foot = H - (webbLine ? 38 : 25);
-  const caption = `${p.title ? `${p.title}. ` : ""}The sky over ${p.place} on ${posterDate(p)}`;
+  const caption = `${productName(p)}. The sky over ${p.place} on ${posterDate(p)}`;
 
   const missing = <text x={cx} y={cy} fill={c.soft} fontSize={5} textAnchor="middle">{failed ? "The stars could not be loaded. Reload the page." : "Placing the stars…"}</text>;
-  if (p.design !== "simple") {
-    const Rich = RICH[p.design];
+  if (design !== "simple") {
+    const Rich = RICH[design];
     return (
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio={print ? "xMidYMid slice" : undefined} role="img" aria-label={caption} className={className} style={{ fontFamily: "var(--font-geist), sans-serif", display: "block" }}>
         <Rich p={p} sky={sky} band={band?.key === key ? band.url : null} moon={moon} id={id} print={print} />

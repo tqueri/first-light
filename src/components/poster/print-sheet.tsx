@@ -1,15 +1,16 @@
 "use client";
 
 import { useCallback, useState } from "react";
-import { posterDate, posterSpec, printPixels, SIZES, type Poster } from "@/lib/poster";
+import { areaOf, posterDate, posterSpec, printPixels, SIZES, type Poster } from "@/lib/poster";
 import { PosterSvg } from "./poster-svg";
 
-/** One poster at its real size, alone on the page when printed. */
+/** One drawing at its real size, alone on the page when printed. */
 export function PrintSheet({ poster }: { poster: Poster }) {
   const [ready, setReady] = useState(false);
-  const { label } = SIZES[poster.size];
+  const { w, h } = areaOf(poster), label = poster.on === "poster" ? SIZES[poster.size].label : `${w} × ${h} mm`;
   const { w: pw, h: ph } = printPixels(poster).css;
-  const page = poster.style === "night" ? "#070a14" : "#fbf8f1";
+  // no colour at all behind a drawing for something white
+  const page = poster.style === "night" ? "#070a14" : poster.on === "poster" ? "#fbf8f1" : "#ffffff";
   const done = useCallback(() => {
     document.fonts.ready.then(() => setReady(true));
   }, []);

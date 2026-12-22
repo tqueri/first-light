@@ -32,7 +32,7 @@ export function PosterBanner() {
             Explore the universe <ArrowDown className="h-4 w-4" aria-hidden />
           </a>
         </div>
-        <p className="mt-6 text-sm text-muted">From {money(FROM)}, or {money(SIZES["12x18"].price + FRAMES.black.price)} framed with free delivery. {PROMISE.time} to {SHIPPING.where}.</p>
+        <p className="mt-6 text-sm text-muted">From {money(FROM)}, or {money(SIZES["12x18"].price + FRAMES.black.price)} framed with free delivery. {PROMISE.time} to {SHIPPING.where}. <Link href="/shop" className="text-fg-2 underline decoration-line-2 underline-offset-4 transition hover:text-gold">See the whole shop</Link></p>
       </div>
     </section>
   );

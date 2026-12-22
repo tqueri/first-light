@@ -3,7 +3,7 @@
 /** The designs where the words are part of the picture: across the edge of the sky, or on the ground under it. In millimetres, like poster-svg.tsx. */
 import { Illumination, Body, MoonPhase } from "astronomy-engine";
 import { useMemo, type ReactNode } from "react";
-import { boldLayout, breakTitle, coords, discOf, discStyle, dropOf, posterDate, serifEms, SIZES, type Poster } from "@/lib/poster";
+import { areaOf, boldLayout, breakTitle, coords, discOf, discStyle, dropOf, posterDate, serifEms, type Poster } from "@/lib/poster";
 import { moonName } from "@/lib/tonight";
 import { serif } from "./fonts";
 import { Halo, paintMoon, SkyMap, useSkyMap, type Box } from "./poster-atlas";
@@ -17,7 +17,7 @@ const useMoon = ({ p, moon, print }: Drawing, ink: boolean) => useMemo(() => moo
 
 /** The sky in its circle; no name goes under the `words` or over the edge of the sheet. `children` are drawn over it, in the sheet's own coordinates, and end at its edge. */
 function Disc({ d, ring, words = NONE, glow = 1, children }: { d: Drawing; ring?: string; words?: Box[]; glow?: number; children?: ReactNode }) {
-  const { p, id } = d, { R, cx, cy } = discOf(p), { w, h } = SIZES[p.size], look = discStyle(p);
+  const { p, id } = d, { R, cx, cy } = discOf(p), { w, h } = areaOf(p), look = discStyle(p);
   const room = useMemo(() => {
     const move = ([a, b, c, e]: Box): Box => [a - cx, b - cy, c - cx, e - cy];
     return { words: words.map(move), inside: move([9, 9, w - 9, h - 9]), air: 0.8 };
@@ -87,7 +87,7 @@ export function Bold(d: Drawing) {
 
 /** A sky wider than the sheet, hanging from its top like the real one, with the words on the ground below. */
 export function Dome(d: Drawing) {
-  const { p, id } = d, { w: W, h: H } = SIZES[p.size], c = LOOK[p.style], { R, cx, cy } = discOf(p), r = R + 12, lead = 0.86, main = p.title || p.place;
+  const { p, id } = d, { w: W, h: H } = areaOf(p), c = LOOK[p.style], { R, cx, cy } = discOf(p), r = R + 12, lead = 0.86, main = p.title || p.place;
   const { lines, size } = breakTitle(main, 2, W - 40, H * 0.2, W * 0.21, lead), drop = dropOf(lines.at(-1)!, size), line = `${p.place}  ·  ${posterDate(p)}  ·  ${coords(p)}`;
   // the words stand in the middle of the ground
   const tall = size * 0.66 + (lines.length - 1) * size * lead + drop + (p.note ? 14 : 0), first = (cy + r + 5 + H - 17) / 2 - tall / 2 + size * 0.66;

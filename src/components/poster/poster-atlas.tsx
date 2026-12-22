@@ -7,7 +7,7 @@
  */
 import { Body, Constellation, Illumination, MoonPhase, Observer } from "astronomy-engine";
 import { useMemo } from "react";
-import { coords, discOf, ems, posterDate, SIZES, type Poster, type StyleKey } from "@/lib/poster";
+import { areaOf, coords, discOf, ems, posterDate, type Poster, type StyleKey } from "@/lib/poster";
 import { bvToRgb } from "@/lib/sky-math";
 import { altAz, moonName, STAR_NAMES } from "@/lib/tonight";
 import { serif } from "./fonts";
@@ -87,7 +87,8 @@ export const BrightStars = ({ list, night, halo }: { list: Bright[]; night: bool
 ));
 
 export type Box = [number, number, number, number];
-const hits = (a: Box, list: Box[]) => list.some((b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]);
+/** Does a box touch any of these? */
+export const hits = (a: Box, list: Box[]) => list.some((b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]);
 
 /** Everything on the map, placed in mm around the zenith; names take only free places. `look` is the colour of the disc. A design that cuts the disc or writes over it says so in `room`: no name goes under its `words` or out of `inside`, and each keeps `air` around it. */
 export function useSkyMap(p: Poster, sky: SkyData | null, R: number, look: StyleKey, room: { words: Box[]; inside: Box; air: number } | null = null) {
@@ -232,7 +233,7 @@ export function SkyMap({ map, look, id, halo, face }: { map: NonNullable<ReturnT
 
 export function Atlas({ p, sky, band, moon, id, print }: { p: Poster; sky: SkyData | null; band: string | null; moon: ImageData | null; id: string; print: boolean }) {
   const { t, lat, style, tz } = p;
-  const { w: W, h: H } = SIZES[p.size], { R, cx, cy } = discOf(p);
+  const { w: W, h: H } = areaOf(p), { R, cx, cy } = discOf(p);
   const c = LOOK[style], night = style === "night";
 
   const map = useSkyMap(p, sky, R, style);

@@ -2,7 +2,7 @@
 
 /** The framed poster on a lit wall: the pictures of the shop's gallery. Sizes are in millimetres, see frame.tsx. */
 import { useId, type CSSProperties, type ReactNode } from "react";
-import { discOf, discStyle, SIZES, type DesignKey, type FrameKey, type Poster, type SizeKey, type StyleKey } from "@/lib/poster";
+import { areaOf, discOf, discStyle, type DesignKey, type FrameKey, type Poster, type SizeKey, type StyleKey } from "@/lib/poster";
 import { Alive } from "./alive";
 import { Framed, mm, outer, outside } from "./frame";
 import { PosterPreview } from "./poster-preview";
@@ -10,8 +10,8 @@ import { Room, type RoomKey } from "./room";
 
 /** A poster reduced to its idea, for thumbnails and swatches. */
 export function PosterIdea({ style, design, size = "12x18" }: { style: StyleKey; design: DesignKey; size?: SizeKey }) {
-  const { w, h } = SIZES[size], dark = style === "night";
-  const ink = dark ? "#e9e6dd" : "#182040", ring = dark ? "#d9b36a" : ink, { R, cx, cy } = discOf({ design, size }), rich = design === "atlas", clip = useId();
+  const { w, h } = areaOf({ size, on: "poster" }), dark = style === "night";
+  const ink = dark ? "#e9e6dd" : "#182040", ring = dark ? "#d9b36a" : ink, { R, cx, cy } = discOf({ design, size, on: "poster" }), rich = design === "atlas", clip = useId();
   if (design === "full")
     return (
       <svg viewBox={`0 0 ${w} ${h}`} className="block h-full w-full" preserveAspectRatio="none" aria-hidden>

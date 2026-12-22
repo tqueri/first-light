@@ -1,13 +1,14 @@
 "use client";
 
 /**
- * What shoppers see: a small picture of the poster with a watermark burnt in. The sharp drawing never enters the page;
+ * What shoppers see: a small picture of the drawing with a watermark burnt in. The sharp drawing never enters the page;
  * it is rendered off the page, turned into pixels here, and only the signed print link of a paid order shows it whole.
  */
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { discOf, discStyle, posterDate, SIZES, type Poster } from "@/lib/poster";
+import { areaOf, discOf, discStyle, posterDate, type Poster } from "@/lib/poster";
 import { serif } from "./fonts";
+import { spread } from "./poster-round";
 import { PosterSvg } from "./poster-svg";
 
 /**
@@ -49,35 +50,46 @@ function loadFaces(): Promise<string> {
   return faces;
 }
 
-function watermark(g: CanvasRenderingContext2D, W: number, H: number, dark: boolean) {
+function watermark(g: CanvasRenderingContext2D, W: number, H: number, dark: boolean, faint: number) {
   g.save();
   g.translate(W / 2, H / 2);
   g.rotate(-Math.PI / 6);
-  const size = W / 26;
+  const size = Math.min(W, H) / 26;
   g.font = `500 ${size}px sans-serif`;
   g.textAlign = "center";
-  g.fillStyle = dark ? "rgb(255 255 255 / .065)" : "rgb(24 32 64 / .075)";
+  g.fillStyle = dark ? `rgb(255 255 255 / ${0.065 * faint})` : `rgb(24 32 64 / ${0.075 * faint})`;
   const reach = Math.hypot(W, H) / 2, dx = size * 9.6, dy = size * 3.4;
   for (let j = 0, y = -reach; y < reach; y += dy, j++)
     for (let x = -reach + (j % 2) * (dx / 2); x < reach + dx; x += dx) g.fillText("deepframe preview", x, y);
   g.restore();
 }
+/** The two grounds of a drawing, at `k` pixels per mm, and whether each is dark: the marks have to show on both, and the sky may be a dark one on light paper or the reverse. */
+function grounds(p: Poster, k: number, W: number, H: number): [Path2D, boolean][] {
+  const all = new Path2D(), part = new Path2D(), poster = p.on === "poster";
+  if (poster) {
+    const { R, cx, cy } = discOf(p);
+    part.arc(cx * k, cy * k, R * k, 0, 2 * Math.PI);
+  } else part.rect(0, spread(p).ground * k, W, H);
+  all.rect(0, 0, W, H);
+  all.addPath(part);
+  return [[all, p.style === "night"], [part, poster ? discStyle(p) === "night" : true]];
+}
 
-export function PosterPreview({ poster, px = 640, className }: { poster: Poster; px?: number; className?: string }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
+/**
+ * Draws `poster` off the page, `px` pixels wide, and hands every new version to `show` with the marks on it. What this
+ * returns has to be rendered somewhere. `plain` leaves the marks out: for the shop's own pictures only.
+ */
+export function useDrawing(poster: Poster, px: number, show: (art: HTMLCanvasElement) => void, plain = false): ReactNode {
   const [off] = useState(() => document.createElement("div"));
-  const { w, h } = SIZES[poster.size];
-  const H = Math.round((px * h) / w), dark = poster.style === "night", { R, cx, cy } = discOf(poster), darkSky = discStyle(poster) === "night";
-
   useEffect(() => {
+    const { w, h } = areaOf(poster), H = Math.round((px * h) / w), over = px < 1200 ? 2 : 1;
     let live = true, timer = 0;
     const paint = async () => {
       const svg = off.querySelector("svg");
-      const c = canvas.current;
-      if (!svg || !c) return;
+      if (!svg) return;
       const face = await loadFaces();
       let s = new XMLSerializer().serializeToString(svg).replaceAll("var(--font-geist)", "PosterFont").replaceAll("var(--font-poster)", "PosterSerif");
-      s = s.replace(/<svg /, `<svg width="${px * 2}" height="${H * 2}" `);
+      s = s.replace(/<svg /, `<svg width="${px * over}" height="${H * over}" `);
       if (face) s = s.replace(/(<svg[^>]*>)/, (tag) => `${tag}<style>${face}</style>`);
       const url = URL.createObjectURL(new Blob([s], { type: "image/svg+xml" }));
       try {
@@ -85,20 +97,20 @@ export function PosterPreview({ poster, px = 640, className }: { poster: Poster;
         img.src = url;
         await img.decode();
         if (!live) return;
+        const c = document.createElement("canvas");
+        c.width = px;
+        c.height = H;
         const g = c.getContext("2d")!;
         g.imageSmoothingQuality = "high";
         g.drawImage(img, 0, 0, px, H);
-        // the marks have to show on the sheet and on the sky, which may be a dark one on light paper or the reverse
-        const sky = new Path2D(), sheet = new Path2D(), k = px / w;
-        sky.arc(cx * k, cy * k, R * k, 0, 2 * Math.PI);
-        sheet.rect(0, 0, px, H);
-        sheet.addPath(sky);
-        for (const [area, light] of [[sheet, dark], [sky, darkSky]] as const) {
+        for (const [area, dark] of plain ? [] : grounds(poster, px / w, px, H)) {
           g.save();
           g.clip(area, "evenodd");
-          watermark(g, px, H, light);
+          // the shine of a mug makes them stand out more
+          watermark(g, px, H, dark, poster.on === "poster" ? 1 : 0.7);
           g.restore();
         }
+        show(c);
       } catch {
         // a newer version is on its way, or the browser refused this one: the last picture stays
       } finally {
@@ -117,20 +129,21 @@ export function PosterPreview({ poster, px = 640, className }: { poster: Poster;
       clearTimeout(timer);
       watch.disconnect();
     };
-  }, [off, px, w, H, dark, darkSky, R, cx, cy]);
+  }, [off, poster, px, show, plain]);
+  return createPortal(<PosterSvg poster={poster} />, off);
+}
 
+export const previewText = (p: Poster) => `Preview: ${p.title ? `${p.title}. ` : ""}The sky over ${p.place} on ${posterDate(p)}`;
+
+export function PosterPreview({ poster, px = 640, className }: { poster: Poster; px?: number; className?: string }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const { w, h } = areaOf(poster);
+  const show = useCallback((art: HTMLCanvasElement) => canvas.current?.getContext("2d")?.drawImage(art, 0, 0), []);
+  const drawing = useDrawing(poster, px, show);
   return (
     <>
-      <canvas
-        ref={canvas}
-        width={px}
-        height={H}
-        role="img"
-        aria-label={`Preview: ${poster.title ? `${poster.title}. ` : ""}The sky over ${poster.place} on ${posterDate(poster)}`}
-        className={className}
-        style={{ background: dark ? "#070a14" : "#fbf8f1" }}
-      />
-      {createPortal(<PosterSvg poster={poster} />, off)}
+      <canvas ref={canvas} width={px} height={Math.round((px * h) / w)} role="img" aria-label={previewText(poster)} className={className} style={{ background: poster.style === "night" ? "#070a14" : "#fbf8f1" }} />
+      {drawing}
     </>
   );
 }
