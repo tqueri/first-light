@@ -1,26 +1,21 @@
 import { ArrowDown } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
-import { checkPoster, FRAMES, money, PROMISE, SHIPPING, SIZES, zonedTime } from "@/lib/poster";
+import { FRAMES, money, PROMISE, SHIPPING, SIZES } from "@/lib/poster";
 import met from "../../../public/images/posters/met.webp";
 import { serif } from "./fonts";
 import { Framed } from "./frame";
-import { LiveSky } from "./live-sky";
 import { Room } from "./room";
 
 const FROM = Math.min(...Object.values(SIZES).map((s) => s.price));
-
-/** The poster in public/images/posters/met.webp, for the moving sky drawn over it. */
-const MET = checkPoster({ t: zonedTime("2019-10-04", "20:45", "America/New_York"), tz: "America/New_York", lat: 40.71, lon: -74.01, place: "New York", title: "The night we met", note: "", style: "night", size: "12x18", names: true, webb: "", design: "bold" })!;
 
 /** The first screen of the site: a poster on a wall, and the way to make one. */
 export function PosterBanner() {
   return (
     <section data-stage className="relative overflow-hidden bg-ink lg:flex lg:min-h-[min(100svh,980px)] lg:items-center">
       <Room room="evening" priority sizes="(min-width: 1024px) 125vw, 280vw" className="relative h-[54svh] min-h-[340px] w-full [--ax:.42] [--ay:.5] [--zoom:1] lg:absolute lg:inset-0 lg:h-full lg:[--ax:.68] lg:[--ay:.42] lg:[--zoom:1.08]">
-        <Framed size="12x18" frame="oak" sweep>
+        <Framed size="12x18" frame="black" sweep>
           <Image src={met} placeholder="blur" alt="A framed star map poster titled The night we met: the sky over New York on 4 October 2019" sizes="(min-width: 1024px) 340px, 220px" preload className="block h-full w-full" />
-          <LiveSky poster={MET} />
         </Framed>
       </Room>
       <div className="pointer-events-none absolute inset-x-0 top-0 h-[54svh] min-h-[340px] bg-gradient-to-t from-ink via-transparent to-ink/60 lg:hidden" />
