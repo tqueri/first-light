@@ -19,8 +19,11 @@ export function db(): PrismaClient {
     // NB: @prisma/adapter-pg assumes UTC sessions (it replaces the offset of every timestamptz it reads
     // with +00:00). Hosted Postgres defaults to UTC; migration 2_utc_timezone and the embedded server's
     // `timezone=UTC` flag make sure ours does too, otherwise every date would silently shift by hours.
+    // `next build` runs one process per CPU core, each with its own pool, against a database that takes 45 connections
+    // in all, the live site's included. Six each was too many once the Atlas added fifty pages that query it.
+    const building = process.env.NEXT_PHASE === "phase-production-build";
     g.__deepframePrisma = new PrismaClient({
-      adapter: new PrismaPg({ connectionString, max: 6, idleTimeoutMillis: 10_000 }),
+      adapter: new PrismaPg({ connectionString, max: building ? 2 : 6, idleTimeoutMillis: building ? 1_000 : 10_000 }),
     });
   }
   return g.__deepframePrisma;
