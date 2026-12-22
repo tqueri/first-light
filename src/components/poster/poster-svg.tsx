@@ -203,13 +203,13 @@ export function PosterSvg({ poster: p, print = false, className, onReady }: { po
   const Rich = full ? FullSky : Atlas;
   if (rich)
     return (
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={caption} className={className} style={{ fontFamily: "var(--font-geist), sans-serif", display: "block" }}>
+      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio={print ? "xMidYMid slice" : undefined} role="img" aria-label={caption} className={className} style={{ fontFamily: "var(--font-geist), sans-serif", display: "block" }}>
         <Rich p={p} sky={sky} band={band?.key === key ? band.url : null} moon={moon} id={id} print={print} />
         {!sky && missing}
       </svg>
     );
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={caption} className={className} style={{ fontFamily: "var(--font-geist), sans-serif", display: "block" }}>
+    <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio={print ? "xMidYMid slice" : undefined} role="img" aria-label={caption} className={className} style={{ fontFamily: "var(--font-geist), sans-serif", display: "block" }}>
       <rect width={W} height={H} fill={c.page} />
       <g transform={`translate(${cx} ${cy})`}>
         <clipPath id={id}><circle r={R} /></clipPath>
@@ -226,7 +226,8 @@ export function PosterSvg({ poster: p, print = false, className, onReady }: { po
               {map.planets.map((b) => (
                 <g key={b.body} transform={`translate(${b.x} ${b.y})`} fill={c.planet}>
                   <circle r={1.15} />
-                  <text x={2.4} y={1.3} fontSize={4.2}>{b.body}</text>
+                  {/* near the right edge the name goes to the left, or the circle would cut it */}
+                  {Math.hypot(b.x + 3 + b.body.length * 2.5, b.y) < R - 1 ? <text x={2.4} y={1.3} fontSize={4.2}>{b.body}</text> : <text x={-2.4} y={1.3} fontSize={4.2} textAnchor="end">{b.body}</text>}
                 </g>
               ))}
               {map.moon && (
@@ -246,7 +247,7 @@ export function PosterSvg({ poster: p, print = false, className, onReady }: { po
       </g>
       <g textAnchor="middle" className={serif.variable} style={{ fontFamily: "var(--font-poster), serif" }} fontWeight={500}>
         {p.title && <text x={cx} y={top} fill={c.text} fontSize={titleSize} >{p.title}</text>}
-        {p.note && <text x={cx} y={p.title ? top + 17 : top} fill={c.text} fontSize={noteSize} fontStyle="italic">{p.note}</text>}
+        {p.note && <text x={cx} y={p.title ? top + 20.5 : top} fill={c.text} fontSize={noteSize} fontStyle="italic">{p.note}</text>}
         <text x={cx} y={foot - 27} fill={c.text} fontSize={fit(p.place, 17)}>{p.place}</text>
         <text x={cx} y={foot - 12.5} fill={c.soft} fontSize={11.4}>{posterDate(p)}</text>
         <text x={cx} y={foot} fill={c.soft} fontSize={8.6}>{coords(p)}</text>

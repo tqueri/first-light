@@ -8,6 +8,9 @@ import { PosterSvg } from "./poster-svg";
 export function PrintSheet({ poster }: { poster: Poster }) {
   const [ready, setReady] = useState(false);
   const { w, h, label } = SIZES[poster.size];
+  // the browser makes pages of whole pixels (1/96 in): A3 rounded up is 0.2 mm larger, and the poster grows to cover it,
+  // or a white hair would show at the edge
+  const px = (mm: number) => Math.ceil((mm / 25.4) * 96 - 0.01), pw = px(w), ph = px(h);
   const page = poster.style === "night" ? "#070a14" : "#fbf8f1";
   const done = useCallback(() => {
     document.fonts.ready.then(() => setReady(true));
@@ -17,14 +20,13 @@ export function PrintSheet({ poster }: { poster: Poster }) {
       {/* The page takes the size of the paper, and everything but the poster goes away. The poster is fixed so that it can
           fill the sheet to the last hair: in the normal flow, rounding would push out a second, empty page. */}
       <style>{`
-        @page { size: ${w}mm ${h}mm; margin: 0; }
+        @page { size: ${pw}px ${ph}px; margin: 0; }
         @media print {
-          /* the browser rounds the sheet up by a hair, so the paper behind the poster has its colour too */
           html, body { background: ${page} !important; margin: 0 !important; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
           body > header, body > footer, .screen-only { display: none !important; }
           .grain::after { display: none !important; }
-          .sheet { position: fixed; left: 0; top: 0; width: ${w}mm !important; height: ${h + 1}mm !important; max-width: none !important; margin: 0 !important; background: ${page}; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-          .sheet svg { width: ${w}mm !important; height: ${h}mm !important; }
+          .sheet { position: fixed; left: 0; top: 0; width: ${pw}px !important; height: ${ph}px !important; max-width: none !important; margin: 0 !important; background: ${page}; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+          .sheet svg { width: ${pw}px !important; height: ${ph}px !important; }
         }`}</style>
       <div className="screen-only mx-auto mb-8 max-w-[720px]">
         <h1 className="text-2xl font-light">Print file: {poster.title || poster.place}</h1>

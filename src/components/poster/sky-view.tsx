@@ -75,7 +75,7 @@ const ridge = (az: number) => {
 const PINES: [number, number][] = [];
 for (let i = 0, a = 7; a < 360; i++, a += 3.1 + ((i * 7919) % 97) / 9) if (Math.abs(a - 180) > 9) PINES.push([a, 2.6 + ((i * 104729) % 83) / 24]);
 
-type Scene = { cam: Cam; rot: number[][]; W: number; H: number; dot: number; lines: number; ground: number; words: number; look: (typeof LOOK)[keyof typeof LOOK]; ink: boolean; bodies: { v: [number, number, number]; name: string }[]; bodyAlpha: number };
+type Scene = { cam: Cam; rot: number[][]; W: number; H: number; dot: number; lines: number; ground: number; words: number; /** pixels of the canvas per CSS pixel, for the size of the words */ dpr?: number; look: (typeof LOOK)[keyof typeof LOOK]; ink: boolean; bodies: { v: [number, number, number]; name: string }[]; bodyAlpha: number };
 
 function paint(g: CanvasRenderingContext2D, d: Data, low: HTMLCanvasElement, s: Scene) {
   const { cam, rot: r, W, H, look } = s, at = eye(cam);
@@ -218,10 +218,11 @@ function paint(g: CanvasRenderingContext2D, d: Data, low: HTMLCanvasElement, s: 
       g.fillStyle = "#b9bac2";
       g.textAlign = "center";
       g.textBaseline = "middle";
-      g.font = `${Math.max(11, Math.min(15, W / 48))}px ${getComputedStyle(document.body).fontFamily}`;
+      g.font = `${(s.dpr ?? 1) * Math.max(11, Math.min(15, W / (s.dpr ?? 1) / 48))}px ${getComputedStyle(document.body).fontFamily}`;
       for (const [az, name] of [[0, "North"], [90, "East"], [180, "South"], [270, "West"]] as [number, string][]) {
         const [x, y, k] = spot(az, -Math.min(9, 1100 / cam.S));
-        if (k < 3) g.fillText(name, x, y);
+        // the caption is at the bottom
+        if (k < 3 && y < H - 84 * (s.dpr ?? 1)) g.fillText(name, x, y);
       }
       g.globalAlpha = 1;
     }
@@ -284,7 +285,7 @@ export function LookUp({ poster, day, onDone }: { poster: Poster; day: string; o
         // the last two hours of the evening go by, and stop at the chosen minute
         const back = (1 - clamp(s / (STAND + TIP))) ** 1.6 * 2 * 3_600_000, t = poster.t - back;
         paint(g, d, low, {
-          W: m.W, H: m.H,
+          W: m.W, H: m.H, dpr: m.dpr,
           cam: { alt: mix(17, 90, k), S: Math.exp(mix(Math.log(2 * m.H), Math.log(m.disc.S), k)), cx: mix(m.W / 2, m.disc.cx, k), cy: mix(m.H * 0.5, m.disc.cy, k) },
           rot: frame({ t, lat: poster.lat, lon: poster.lon }), dot: mix(1.7 * m.dpr, m.mm, k), lines: clamp((s - STAND - 0.8) / 2.2), ground: 1, words: clamp((s - 0.6) / 0.8), look: LOOK.night, ink: false, bodies, bodyAlpha: 1,
         });
@@ -301,7 +302,7 @@ export function LookUp({ poster, day, onDone }: { poster: Poster; day: string; o
     };
   }, [poster, onDone]);
 
-  const say = [`You, in ${poster.place}, on ${day}.`, "Now look straight up.", poster.design === "full" ? "Everything above you, from edge to edge." : "The horizon closes around you. That circle is your poster."][step];
+  const say = [`You, in ${poster.place}, on ${day}.`, "Now look straight up.", poster.design === "full" ? "Your poster is this sky, from edge to edge." : "The horizon closes around you. That circle is your poster."][step];
   return (
     <div ref={box} className="absolute inset-0 overflow-hidden bg-[#04060b] md:rounded-md">
       <canvas ref={canvas} className="absolute inset-0 h-full w-full" aria-hidden />
