@@ -11,7 +11,7 @@ import { Room } from "./room";
 const FROM = Math.min(...Object.values(SIZES).map((s) => s.price));
 
 /** The poster in public/images/posters/met.webp, for the moving sky drawn over it. */
-const MET = checkPoster({ t: zonedTime("2019-10-04", "20:45", "America/New_York"), tz: "America/New_York", lat: 40.71, lon: -74.01, place: "New York", title: "The night we met", note: "", style: "night", size: "12x18", names: true, webb: "", design: "atlas" })!;
+const MET = checkPoster({ t: zonedTime("2019-10-04", "20:45", "America/New_York"), tz: "America/New_York", lat: 40.71, lon: -74.01, place: "New York", title: "The night we met", note: "", style: "night", size: "12x18", names: true, webb: "", design: "bold" })!;
 
 /** The first screen of the site: a poster on a wall, and the way to make one. */
 export function PosterBanner() {

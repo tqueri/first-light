@@ -20,8 +20,11 @@ export const SIZES = {
   // the printer has no frame of this size
   a3: { label: "A3 (29.7 × 42 cm)", w: 297, h: 420, price: 4500, framed: false },
 } as const;
-/** Three ways to draw the same sky: a plate from an old star atlas, stars from edge to edge without a word, or only the essentials. */
-export const DESIGNS = { atlas: { label: "Atlas" }, full: { label: "Full sky" }, simple: { label: "Simple" } } as const;
+/**
+ * Ways to draw the same sky: a title so large that it crosses the edge of the sky, a plate from an old star atlas, a sky
+ * that hangs from the top of the sheet, stars from edge to edge without a word, or only the essentials.
+ */
+export const DESIGNS = { bold: { label: "Bold" }, atlas: { label: "Atlas" }, dome: { label: "Dome" }, full: { label: "Full sky" }, simple: { label: "Simple" } } as const;
 /** What a frame adds to the price. The poster is the same with or without one. */
 export const FRAMES = {
   none: { label: "No frame", price: 0 },
@@ -69,9 +72,56 @@ export type Poster = {
   design: DesignKey;
 };
 
+/** Rough width of a text in ems, on the generous side, to keep long ones inside the poster. */
+export const ems = (s: string) => [...s].reduce((n, ch) => n + (/[ .,'’:;!|iljtfrI()-]/.test(ch) ? 0.34 : /[mwMW@%—]/.test(ch) ? 0.92 : /[A-Z0-9]/.test(ch) || ch > "\u2e80" ? 0.7 : 0.57), 0);
+/** Measured widths of the posters' serif at its boldest, in hundredths of an em, from the space to "~". */
+const SERIF = [24, 26, 30, 53, 42, 58, 71, 15, 31, 31, 45, 40, 23, 33, 21, 35, 48, 34, 41, 40, 46, 41, 47, 43, 49, 47, 21, 23, 41, 47, 41, 34, 73, 72, 59, 69, 70, 55, 52, 73, 77, 34, 34, 66, 55, 85, 74, 77, 55, 77, 69, 51, 64, 71, 67, 92, 65, 62, 61, 28, 35, 28, 40, 40, 22, 42, 52, 42, 52, 42, 31, 45, 51, 27, 27, 50, 27, 78, 53, 49, 52, 50, 38, 34, 34, 51, 44, 68, 44, 43, 41, 29, 17, 29, 45];
+/** Width of a text in that serif, in ems; letters it does not know count as wide ones. */
+export const serifEms = (s: string) => Math.max(1, [...s.normalize("NFD").replace(/[\u0300-\u036f]/g, "")].reduce((n, ch) => n + (SERIF[ch.charCodeAt(0) - 32] ?? (ch > "\u2e80" ? 105 : 93)) / 100, 0));
+
+/** A title on up to `most` lines `lead` ems apart, broken where the letters can be largest, without a "&" left on its own. */
+export function breakTitle(title: string, most: number, W: number, H: number, max: number, lead: number) {
+  const words = title.split(" ");
+  let best = { lines: [title], size: 0 }, top = 0;
+  const go = (i: number, lines: string[]) => {
+    if (i === words.length) {
+      const size = Math.min(max, W / Math.max(...lines.map(serifEms)), H / (lines.length * lead));
+      const score = size * (1.06 - 0.06 * lines.length) * (lines.length > 1 && lines.some((l) => l.length < 3) ? 0.85 : 1);
+      if (score > top) [best, top] = [{ lines, size }, score];
+      return;
+    }
+    if (lines.length < most) go(i + 1, [...lines, words[i]]);
+    if (lines.length) go(i + 1, [...lines.slice(0, -1), `${lines.at(-1)} ${words[i]}`]);
+  };
+  go(0, []);
+  return best;
+}
+/** Letters and old-style figures that reach under the line. */
+const DROPS = /[gjpqyçşţJQ,;34579]/;
+export const dropOf = (line: string, size: number) => size * (DROPS.test(line) ? 0.25 : 0.09);
+
+type Words = Partial<Pick<Poster, "title" | "note" | "place">>;
+/**
+ * The "Bold" design: where its title and its sky are, in mm. The sky always reaches into the first line. The sheet cuts
+ * it on the right, but only what stood lower than 9 degrees in the west: the evening's planets and young Moon stay.
+ */
+export function boldLayout(p: Pick<Poster, "size"> & Words) {
+  const { w: W, h: H } = SIZES[p.size], m = 20, foot = H - 21, lead = 0.84;
+  const { lines, size } = breakTitle(p.title || p.place || "The night we met", 3, W - 2 * m, H * 0.5, W * 0.4, lead);
+  const last = foot - (p.note ? 34 : 19) - dropOf(lines.at(-1)!, size), base = lines.map((_, i) => last - (lines.length - 1 - i) * size * lead);
+  const end = base[0] - size * 0.2, R = Math.min(W * 0.5, Math.max(W * 0.47, (end - m) / 2));
+  return { W, H, m, foot, lines, size, base, R, cx: W - R * 0.85, cy: Math.max(R + m, end - R) };
+}
+
+/** The colours of the sky itself: "Bold" sets a pale sky on a dark sheet and the other way round, "Dome" is always night. */
+export const discStyle = (p: Pick<Poster, "design" | "style">): StyleKey => (p.design === "dome" || (p.design === "bold" && p.style === "paper") ? "night" : p.design === "bold" ? "paper" : p.style);
+
 /** The circle of the sky on the paper, in mm. */
-export function discOf(p: Pick<Poster, "size" | "design">) {
+export function discOf(p: Pick<Poster, "size" | "design"> & Words) {
   const { w, h } = SIZES[p.size];
+  if (p.design === "bold") return boldLayout(p);
+  // wider than the sheet; the zenith is on it, and the southern horizon is its lower edge
+  if (p.design === "dome") return { R: w * 0.72, cx: w / 2, cy: h * 0.655 - w * 0.72 };
   // the zenith in the middle of the sheet, and the horizon just at its corners
   if (p.design === "full") return { R: Math.hypot(w, h) / 2, cx: w / 2, cy: h / 2 };
   return p.design === "atlas" ? { R: w * 0.375, cx: w / 2, cy: w * 0.375 + 37 } : { R: w * 0.4, cx: w / 2, cy: w / 2 + 8 };

@@ -14,7 +14,7 @@ import { signPoster } from "@/lib/poster-sign";
  */
 
 /** Bump when a design changes, or orders placed again would reuse the old file. */
-const VERSION = 1;
+const VERSION = 2;
 /** Chrome on a developer's machine; on Vercel the browser comes from @sparticuz/chromium. */
 const LOCAL = [process.env.CHROME_PATH, "C:/Program Files/Google/Chrome/Application/chrome.exe", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome"];
 

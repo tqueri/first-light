@@ -6,10 +6,11 @@
  * of the poster; SkyTurn turns the sky inside the circle when the date or the place changes.
  */
 import { Body, Equator, Observer } from "astronomy-engine";
-import { useEffect, useRef, useState } from "react";
-import { discOf, SIZES, type Poster } from "@/lib/poster";
+import { useEffect, useId, useRef, useState } from "react";
+import { discOf, discStyle, SIZES, type Poster } from "@/lib/poster";
 import { raDecToVec } from "@/lib/sky-math";
 import { frame, loadSky, LOOK } from "./poster-svg";
+import { BoldTitle } from "./poster-words";
 
 const D2R = Math.PI / 180;
 const clamp = (x: number) => Math.max(0, Math.min(1, x));
@@ -302,7 +303,7 @@ export function LookUp({ poster, day, onDone }: { poster: Poster; day: string; o
     };
   }, [poster, onDone]);
 
-  const say = [`You, in ${poster.place}, on ${day}.`, "Now look straight up.", poster.design === "full" ? "Your poster is this sky, from edge to edge." : "The horizon closes around you. That circle is your poster."][step];
+  const say = [`You, in ${poster.place}, on ${day}.`, "Now look straight up.", poster.design === "full" ? "Your poster is this sky, from edge to edge." : poster.design === "dome" ? "The horizon closes around you. The curve on your poster is its southern edge." : "The horizon closes around you. That circle is your poster."][step];
   return (
     <div ref={box} className="absolute inset-0 overflow-hidden bg-[#04060b] md:rounded-md">
       <canvas ref={canvas} className="absolute inset-0 h-full w-full" aria-hidden />
@@ -315,7 +316,7 @@ export function LookUp({ poster, day, onDone }: { poster: Poster; day: string; o
 
 /** The sky turning inside the circle from one moment and place to another, the short way round. Lies on the paper itself. */
 export function SkyTurn({ from, to, seconds = 1.75, onDone }: { from: Poster; to: Poster; seconds?: number; onDone: () => void }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null), clip = useId();
   useEffect(() => {
     let raf = 0, live = true;
     const c = canvas.current!;
@@ -334,7 +335,7 @@ export function SkyTurn({ from, to, seconds = 1.75, onDone }: { from: Poster; to
         low ??= small(m.W, m.H);
         paint(g, d, low, {
           W: m.W, H: m.H, cam: m.disc, rot: frame({ t: from.t + turn * k, lat: mix(from.lat, to.lat, k), lon: from.lon }),
-          dot: m.mm, lines: 1, ground: 0, words: 0, look: LOOK[to.style], ink: to.style === "paper", bodies, bodyAlpha: 1,
+          dot: m.mm, lines: 1, ground: 0, words: 0, look: LOOK[discStyle(to)], ink: discStyle(to) === "paper", bodies, bodyAlpha: 1,
         });
         c.style.opacity = String(Math.min(clamp(s / fade), 1 - clamp((s - seconds + 0.4) / 0.4)));
         raf = requestAnimationFrame(tick);
@@ -346,5 +347,16 @@ export function SkyTurn({ from, to, seconds = 1.75, onDone }: { from: Poster; to
       cancelAnimationFrame(raf);
     };
   }, [from, to, seconds, onDone]);
-  return <canvas ref={canvas} className="pointer-events-none absolute inset-0 h-full w-full" style={{ opacity: 0 }} aria-hidden />;
+  const { w, h } = SIZES[to.size], { R, cx, cy } = discOf(to);
+  return (
+    <>
+      <canvas ref={canvas} className="pointer-events-none absolute inset-0 h-full w-full" style={{ opacity: 0 }} aria-hidden />
+      {to.design === "bold" && (
+        <svg viewBox={`0 0 ${w} ${h}`} className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden>
+          <clipPath id={clip}><circle cx={cx} cy={cy} r={R} /></clipPath>
+          <g clipPath={`url(#${clip})`}><BoldTitle p={to} fill={LOOK[discStyle(to)].text} /></g>
+        </svg>
+      )}
+    </>
+  );
 }

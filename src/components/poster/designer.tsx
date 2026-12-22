@@ -24,12 +24,23 @@ import { Hung, PosterIdea, VIEWS, type View } from "./wall";
 /** Webb's first pictures came out on 12 July 2022; before that its targets were mostly tests. */
 const WEBB_FROM = Date.UTC(2022, 6, 12);
 
+/** What each design is, in a few words. */
+const ABOUT: Record<DesignKey, string> = {
+  bold: "Your title, as large as it goes, across the edge of the sky.",
+  atlas: "Rich and engraved, like a plate from an old star atlas.",
+  dome: "The southern half of the sky, larger, with your words on the ground below.",
+  full: "Stars from edge to edge, without a word.",
+  simple: "A round sky and your words, only the essentials.",
+};
+/** The designs with room for the line about the Webb telescope. */
+const WEBB_LINE = new Set<DesignKey>(["atlas", "simple"]);
+
 const PICTURES = { birth, wedding, met, missed, sky };
 /** Starting points: a look and words to change. The pictures in public/images/posters are real posters of these. */
 const IDEAS: { id: keyof typeof PICTURES; label: string; title: string; note: string; style: StyleKey; design: DesignKey; frame: Exclude<FrameKey, "none">; view: View }[] = [
-  { id: "birth", label: "A birth", title: "Hello, little one", note: "The sky at your very first breath", style: "paper", design: "atlas", frame: "oak", view: VIEWS[2] },
-  { id: "wedding", label: "A wedding", title: "We said yes", note: "And every star was there to see it", style: "night", design: "atlas", frame: "black", view: VIEWS[0] },
-  { id: "met", label: "The night you met", title: "The night we met", note: "", style: "night", design: "atlas", frame: "oak", view: VIEWS[1] },
+  { id: "birth", label: "A birth", title: "Hello, little one", note: "The sky at your very first breath", style: "paper", design: "bold", frame: "oak", view: VIEWS[2] },
+  { id: "wedding", label: "A wedding", title: "We said yes", note: "And every star was there to see it", style: "night", design: "dome", frame: "black", view: VIEWS[0] },
+  { id: "met", label: "The night you met", title: "The night we met", note: "", style: "night", design: "bold", frame: "oak", view: VIEWS[1] },
   { id: "missed", label: "Someone you miss", title: "Always up there", note: "Look up, and I am not so far", style: "night", design: "atlas", frame: "black", view: VIEWS[1] },
   { id: "sky", label: "Just the sky", title: "", note: "", style: "night", design: "full", frame: "white", view: VIEWS[0] },
 ];
@@ -71,7 +82,7 @@ export function PosterDesigner() {
   const [title, setTitle] = useState("The night we met");
   const [note, setNote] = useState("");
   const [style, setStyle] = useState<StyleKey>("night");
-  const [design, setDesign] = useState<DesignKey>("atlas");
+  const [design, setDesign] = useState<DesignKey>("bold");
   const [size, setSize] = useState<SizeKey>("12x18");
   const [frame, setFrame] = useState<FrameKey>("none");
   const [view, setView] = useState<View>(VIEWS[0]);
@@ -95,7 +106,7 @@ export function PosterDesigner() {
   const target = useMemo(() => (t == null ? "" : webbTarget(log, t)), [log, t]);
 
   const poster: Poster | null = useMemo(
-    () => t == null ? null : checkPoster({ t, tz: city.tz, lat: city.lat, lon: city.lon, ...(design === "full" ? { place: city.name, title: "", note: "", webb: "" } : { place: placeText.trim() || city.name, title, note, webb: webb ? target : "" }), style, size, names, frame, design }),
+    () => t == null ? null : checkPoster({ t, tz: city.tz, lat: city.lat, lon: city.lon, ...(design === "full" ? { place: city.name, title: "", note: "", webb: "" } : { place: placeText.trim() || city.name, title, note, webb: webb && WEBB_LINE.has(design) ? target : "" }), style, size, names, frame, design }),
     [t, city, placeText, title, note, style, size, names, webb, target, frame, design],
   );
   // the last good poster stays up while a date is being typed; a new date or place turns the sky to it
@@ -180,14 +191,14 @@ export function PosterDesigner() {
 
           <form className="mt-8 space-y-7" onSubmit={(e) => { e.preventDefault(); add(); }}>
             {group("Design", (
-              <div className="grid grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-5 gap-2">
                 {(Object.keys(DESIGNS) as DesignKey[]).map((k) => (
-                  <button key={k} type="button" aria-pressed={design === k} onClick={() => setDesign(k)} className={clsx(option(design === k), "p-2.5")}>
-                    <span className="mx-auto block aspect-[2/3] w-[62%] overflow-hidden shadow-[0_0_0_1px_rgb(255_255_255/.14)]"><PosterIdea style={style} design={k} /></span>
-                    <span className="mt-2.5 block">{DESIGNS[k].label}</span>
-                    <span className="mt-0.5 block text-xs leading-snug text-muted">{{ atlas: "Rich, engraved", full: "Stars only, no text", simple: "The essentials" }[k]}</span>
+                  <button key={k} type="button" aria-pressed={design === k} onClick={() => setDesign(k)} className={clsx(option(design === k), "px-1 pb-2 pt-2.5")}>
+                    <span className="mx-auto block aspect-[2/3] w-[74%] overflow-hidden shadow-[0_0_0_1px_rgb(255_255_255/.14)]"><PosterIdea style={style} design={k} /></span>
+                    <span className="mt-2 block whitespace-nowrap text-center text-xs sm:text-sm">{DESIGNS[k].label}</span>
                   </button>
                 ))}
+                <p className="col-span-5 mt-1 text-xs text-muted">{ABOUT[design]}</p>
               </div>
             ))}
 
@@ -257,7 +268,7 @@ export function PosterDesigner() {
 
             <div className="space-y-3 text-sm text-fg-2">
               <label className="flex items-center gap-3"><input type="checkbox" className="h-4 w-4 accent-[#f2c46d]" checked={names} onChange={(e) => setNames(e.target.checked)} /> {words ? "Print the constellations’ names" : "Draw the constellations’ lines"}</label>
-              {target && words && <label className="flex items-center gap-3"><input type="checkbox" className="h-4 w-4 accent-[#f2c46d]" checked={webb} onChange={(e) => setWebb(e.target.checked)} /> Say what the Webb telescope was looking at that day</label>}
+              {target && WEBB_LINE.has(design) && <label className="flex items-center gap-3"><input type="checkbox" className="h-4 w-4 accent-[#f2c46d]" checked={webb} onChange={(e) => setWebb(e.target.checked)} /> Say what the Webb telescope was looking at that day</label>}
             </div>
 
             <div className="sticky bottom-0 z-10 -mx-5 border-t border-line bg-ink/95 px-5 pb-[max(1rem,env(safe-area-inset-bottom))] pt-4 backdrop-blur md:mx-0 md:px-0">

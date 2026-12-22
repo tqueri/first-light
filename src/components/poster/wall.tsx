@@ -1,8 +1,8 @@
 "use client";
 
 /** The framed poster on a lit wall: the pictures of the shop's gallery. Sizes are in millimetres, see frame.tsx. */
-import type { CSSProperties, ReactNode } from "react";
-import { discOf, SIZES, type DesignKey, type FrameKey, type Poster, type SizeKey, type StyleKey } from "@/lib/poster";
+import { useId, type CSSProperties, type ReactNode } from "react";
+import { discOf, discStyle, SIZES, type DesignKey, type FrameKey, type Poster, type SizeKey, type StyleKey } from "@/lib/poster";
 import { Alive } from "./alive";
 import { Framed, mm, outer, outside } from "./frame";
 import { PosterPreview } from "./poster-preview";
@@ -11,7 +11,7 @@ import { Room, type RoomKey } from "./room";
 /** A poster reduced to its idea, for thumbnails and swatches. */
 export function PosterIdea({ style, design, size = "12x18" }: { style: StyleKey; design: DesignKey; size?: SizeKey }) {
   const { w, h } = SIZES[size], dark = style === "night";
-  const ink = dark ? "#e9e6dd" : "#182040", ring = dark ? "#d9b36a" : ink, { R, cx, cy } = discOf({ design, size }), rich = design === "atlas";
+  const ink = dark ? "#e9e6dd" : "#182040", ring = dark ? "#d9b36a" : ink, { R, cx, cy } = discOf({ design, size }), rich = design === "atlas", clip = useId();
   if (design === "full")
     return (
       <svg viewBox={`0 0 ${w} ${h}`} className="block h-full w-full" preserveAspectRatio="none" aria-hidden>
@@ -20,6 +20,27 @@ export function PosterIdea({ style, design, size = "12x18" }: { style: StyleKey;
         {Array.from({ length: 34 }, (_, i) => <circle key={i} cx={((i * 0.618) % 1) * w} cy={((i * 0.381 + 0.07) % 1) * h} r={i % 7 ? 3 : 6.5} fill={ink} />)}
       </svg>
     );
+  if (design === "bold" || design === "dome") {
+    const night = discStyle({ design, style }) === "night", page = dark ? "#070a14" : "#fbf8f1", on = night ? "#e9e6dd" : "#182040", bold = design === "bold";
+    // the words as bars: they change colour at the edge of the sky
+    const bars = (bold ? [[0.07, 0.5, 0.72], [0.07, 0.65, 0.42], [0.07, 0.8, 0.56]] : [[0.2, 0.79, 0.6], [0.3, 0.88, 0.4]]).map(([x, y, l]) => <rect key={y} x={x * w} y={y * h} width={l * w} height={bold ? 46 : 20} rx={bold ? 6 : 10} />);
+    return (
+      <svg viewBox={`0 0 ${w} ${h}`} className="block h-full w-full" preserveAspectRatio="none" aria-hidden>
+        <rect width={w} height={h} fill={page} />
+        <g fill={ink}>{bars}</g>
+        <clipPath id={clip}><circle cx={cx} cy={cy} r={R} /></clipPath>
+        <g clipPath={`url(#${clip})`}>
+          <rect width={w} height={h} fill={night ? "#131a33" : "#f1ede2"} />
+          <path d={`M${w * 0.98} ${h * 0.05}Q${w * 0.6} ${h * 0.24} ${w * 0.42} ${h * 0.66}`} stroke={night ? "#8f9cc9" : "#8c93ad"} strokeOpacity={0.5} strokeWidth={34} fill="none" />
+          <g fill={on}>
+            {[[0.42, 0.2], [0.55, 0.11], [0.62, 0.3], [0.78, 0.2], [0.86, 0.36], [0.36, 0.36], [0.7, 0.42]].map(([x, y]) => <circle key={x} cx={x * w} cy={y * h} r={5} />)}
+            {bold && bars}
+          </g>
+        </g>
+        {!bold && dark && <circle cx={cx} cy={cy} r={R} fill="none" stroke={ring} strokeWidth={2.5} />}
+      </svg>
+    );
+  }
   return (
     <svg viewBox={`0 0 ${w} ${h}`} className="block h-full w-full" preserveAspectRatio="none" aria-hidden>
       <rect width={w} height={h} fill={dark ? "#070a14" : "#fbf8f1"} />

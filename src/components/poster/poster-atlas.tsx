@@ -7,11 +7,11 @@
  */
 import { Body, Constellation, Illumination, MoonPhase, Observer } from "astronomy-engine";
 import { useMemo } from "react";
-import { coords, discOf, posterDate, SIZES, type Poster } from "@/lib/poster";
+import { coords, discOf, ems, posterDate, SIZES, type Poster, type StyleKey } from "@/lib/poster";
 import { bvToRgb } from "@/lib/sky-math";
 import { altAz, moonName, STAR_NAMES } from "@/lib/tonight";
 import { serif } from "./fonts";
-import { ems, flat, frame, LOOK, PLANETS, project, type SkyData } from "./poster-svg";
+import { flat, frame, LOOK, PLANETS, project, type SkyData } from "./poster-svg";
 
 const D2R = Math.PI / 180;
 const SERIF = "var(--font-poster), serif";
@@ -86,15 +86,13 @@ export const BrightStars = ({ list, night, halo }: { list: Bright[]; night: bool
   </g>
 ));
 
-type Box = [number, number, number, number];
+export type Box = [number, number, number, number];
 const hits = (a: Box, list: Box[]) => list.some((b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]);
 
-export function Atlas({ p, sky, band, moon, id, print }: { p: Poster; sky: SkyData | null; band: string | null; moon: ImageData | null; id: string; print: boolean }) {
-  const { t, lat, lon, style, tz } = p;
-  const { w: W, h: H } = SIZES[p.size], { R, cx, cy } = discOf(p);
-  const c = LOOK[style], night = style === "night";
-
-  const map = useMemo(() => {
+/** Everything on the map, placed in mm around the zenith; names take only free places. `look` is the colour of the disc. A design that cuts the disc or writes over it says so in `room`: no name goes under its `words` or out of `inside`, and each keeps `air` around it. */
+export function useSkyMap(p: Poster, sky: SkyData | null, R: number, look: StyleKey, room: { words: Box[]; inside: Box; air: number } | null = null) {
+  const { t, lat, lon } = p, c = LOOK[look], night = look === "night";
+  return useMemo(() => {
     if (!sky) return null;
     const r = frame({ t, lat, lon }), at = (ra: number, dec: number) => project(r, ra, dec);
     // a curve on the sky, cut where it goes under the horizon
@@ -130,7 +128,8 @@ export function Atlas({ p, sky, band, moon, id, print }: { p: Poster; sky: SkyDa
     }
 
     const { steps, bright } = plotStars(sky, at, R, { star: c.star, night }), lines = plotLines(sky, at, R);
-    const taken: Box[] = bright.map((b) => [b.x - b.size - 0.4, b.y - b.size - 0.4, b.x + b.size + 0.4, b.y + b.size + 0.4]);
+    const air = room?.air ?? 0, within = (b: Box) => !room || (b[0] > room.inside[0] && b[1] > room.inside[1] && b[2] < room.inside[2] && b[3] < room.inside[3]);
+    const taken: Box[] = [...(room?.words ?? []), ...bright.map((b): Box => [b.x - b.size - 0.4, b.y - b.size - 0.4, b.x + b.size + 0.4, b.y + b.size + 0.4])];
 
     const obs = new Observer(lat, lon, 0);
     const up = (body: Body) => {
@@ -144,25 +143,39 @@ export function Atlas({ p, sky, band, moon, id, print }: { p: Poster; sky: SkyDa
     const moonAt = up(Body.Moon);
     taken.push(...dots.map((d) => [d.x - 1.8, d.y - 1.8, d.x + 1.8, d.y + 1.8] as Box));
     if (moonAt) taken.push([moonAt[0] - 4.2, moonAt[1] - 4.2, moonAt[0] + 4.2, moonAt[1] + 4.2]);
+    // what no other name may cover, even where the sky is crowded: the Moon, the planets and their names
+    const solid = [...(room?.words ?? []), ...taken.slice(-(dots.length + (moonAt ? 1 : 0)) || taken.length)];
 
     // names take the first free place around their star, or stay away
     type Label = { name: string; x: number; y: number; anchor: "start" | "middle" | "end" };
     const place = (name: string, w: number, h: number, spots: [number, number, Label["anchor"]][]): Label[] => {
       for (const [x, y, anchor] of spots) {
-        const x0 = anchor === "start" ? x : anchor === "end" ? x - w : x - w / 2, b: Box = [x0 - 0.5, y - h * 0.78, x0 + w + 0.5, y + h * 0.24];
-        if (Math.max(...[[b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]]].map(([q, s]) => Math.hypot(q, s))) > R * 0.975 || hits(b, taken)) continue;
+        const x0 = anchor === "start" ? x : anchor === "end" ? x - w : x - w / 2, b: Box = [x0 - 0.5 - air, y - h * 0.78 - air, x0 + w + 0.5 + air, y + h * 0.24 + air];
+        if (Math.max(...[[b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]]].map(([q, s]) => Math.hypot(q, s))) > R * 0.975 || !within(b) || hits(b, taken)) continue;
         taken.push(b);
         return [{ name, x, y, anchor }];
       }
       return [];
     };
-    // a planet or the Moon always keeps its name: above it when nothing around is free
+    // a planet or the Moon keeps its name even among the stars, unless a design cuts it off or covers it
     const beside = (name: string, x: number, y: number, gap: number, w: number): Label[] => {
+      if (!within([x, y, x, y])) return [];
       const out = gap * 0.75, spots: [number, number, Label["anchor"]][] = [[x + gap, y + 1.5, "start"], [x - gap, y + 1.5, "end"], [x, y - gap - 0.8, "middle"], [x, y + gap + 3.8, "middle"], [x + out, y - out - 0.6, "start"], [x - out, y - out - 0.6, "end"], [x + out, y + out + 3.4, "start"], [x - out, y + out + 3.4, "end"]];
       const free = place(name, w, 4.8, spots);
-      if (free.length) return free;
-      taken.push([x - w / 2, y - gap - 5, x + w / 2, y - gap]);
-      return [{ name, x, y: y - gap - 0.8, anchor: "middle" }];
+      if (free.length) {
+        solid.push(taken.at(-1)!);
+        return free;
+      }
+      // over small stars then: above it, or wherever nothing important is covered
+      const above: [number, number, Label["anchor"]] = [x, y - gap - 0.8, "middle"], far = gap + 7;
+      for (const [q, s, anchor] of [above, ...spots, [x + far, y + 1.5, "start"], [x - far, y + 1.5, "end"], [x, y - far, "middle"], [x, y + far + 3, "middle"]] as typeof spots) {
+        const x0 = anchor === "start" ? q : anchor === "end" ? q - w : q - w / 2, b: Box = [x0, s - 4.2, x0 + w, s + 0.8];
+        if (!within(b) || hits(b, solid)) continue;
+        taken.push(b);
+        solid.push(b);
+        return [{ name, x: q, y: s, anchor }];
+      }
+      return [];
     };
     const planetNames = dots.flatMap((d) => beside(d.body, d.x, d.y, 2.6, d.body.length * 2.25));
     const moonName = moonAt ? beside("Moon", moonAt[0], moonAt[1], 5, 9.5) : [];
@@ -170,12 +183,12 @@ export function Atlas({ p, sky, band, moon, id, print }: { p: Poster; sky: SkyDa
     const along: number[] = [];
     sunPoints.forEach((v, i) => along.push(i ? along[i - 1] + Math.hypot(v[0] - sunPoints[i - 1][0], v[1] - sunPoints[i - 1][1]) : 0));
     const whole = along.at(-1) ?? 0, under = (q: number) => sunPoints.filter((_, i) => along[i] > whole * q - 3 && along[i] < whole * q + 52).map(([x, y]) => [x - 2.6, y - 4, x + 2.6, y + 2] as Box);
-    const sunAt = [0.09, 0.18, 0.27, 0.36, 0.45, 0.54, 0.63, 0.7].filter((q) => whole * q + 54 < whole).map((q) => ({ q, n: under(q).filter((b) => hits(b, taken)).length })).sort((a, b) => a.n - b.n)[0]?.q ?? null;
+    const sunAt = [0.09, 0.18, 0.27, 0.36, 0.45, 0.54, 0.63, 0.7].filter((q) => whole * q + 54 < whole).map((q) => ({ q, n: under(q).filter((b) => hits(b, taken)).length, cut: under(q).some((b) => !within(b)) })).filter((o) => !o.cut).sort((a, b) => a.n - b.n)[0]?.q ?? null;
     if (sunAt != null) taken.push(...under(sunAt));
 
     const starNames = STAR_NAMES.flatMap(([name, ra, dec]) => {
       const [x, y, u] = at(ra, dec), X = x * R, Y = y * R;
-      return u < 0.05 ? [] : place(name, name.length * 1.95, 4.2, [[X + 3.4, Y + 1.3, "start"], [X - 3.4, Y + 1.3, "end"], [X, Y - 3.6, "middle"], [X, Y + 6, "middle"]]);
+      return u < 0.05 ? [] : place(name, name.length * 1.95, 4.2, [[X + 3.4 + air, Y + 1.3, "start"], [X - 3.4 - air, Y + 1.3, "end"], [X, Y - 3.6, "middle"], [X, Y + 6, "middle"]]);
     });
     const names = !p.names ? [] : sky.labels.filter((l) => l[3] < 3).sort((a, b) => a[3] - b[3]).flatMap(([ra, dec, name]) => {
       const [x, y, u] = at(ra, dec), X = x * R, Y = y * R;
@@ -187,7 +200,42 @@ export function Atlas({ p, sky, band, moon, id, print }: { p: Poster; sky: SkyDa
     const lit = STAR_NAMES.find(([name, ra, dec]) => LIGHT[name] && at(ra, dec)[2] > 0.2) ?? STAR_NAMES.find(([name, ra, dec]) => LIGHT[name] && at(ra, dec)[2] > 0);
     const left = lit && Math.floor(new Date(t).getUTCFullYear() + new Date(t).getUTCMonth() / 12 - LIGHT[lit[0]]);
     return { grid, sun, lines, steps, bright, dots, sunAt, moonAt, solar: planetNames, moonName, starNames, names, over, light: lit ? { star: lit[0], year: left! } : null };
-  }, [sky, t, lat, lon, R, p.names, night, c.star]);
+  }, [sky, t, lat, lon, R, p.names, night, c.star, room]);
+}
+
+/** What useSkyMap() placed, to draw inside the clipped disc. `halo` is the id of a <Halo>, `face` the picture of the Moon. */
+export function SkyMap({ map, look, id, halo, face }: { map: NonNullable<ReturnType<typeof useSkyMap>>; look: StyleKey; id: string; halo: string; face: string | null }) {
+  const c = LOOK[look], night = look === "night";
+  return (
+    <>
+      <path d={map.grid} fill="none" stroke={c.line} strokeOpacity={night ? 0.3 : 0.28} strokeWidth={0.13} />
+      <path id={`${id}e`} d={map.sun} fill="none" stroke={c.planet} strokeOpacity={0.85} strokeWidth={0.28} strokeDasharray="1.7 1.3" />
+      <path d={map.lines} fill="none" stroke={c.line} strokeOpacity={c.lineOpacity + 0.12} strokeWidth={0.3} strokeLinecap="round" />
+      {map.steps.map(([size, d]) => <path key={size} d={d} fill={c.star} fillOpacity={size < 0.4 ? 0.75 : 1} />)}
+      <BrightStars list={map.bright} night={night} halo={halo} />
+      {map.sunAt != null && (
+        <text fill={c.planet} stroke={c.disc} strokeWidth={0.9} strokeLinejoin="round" paintOrder="stroke" fontFamily={SERIF} fontWeight={600} fontSize={3.9} letterSpacing={0.9} dy={-1.3}>
+          <textPath href={`#${id}e`} startOffset={`${map.sunAt * 100}%`}>PATH OF THE SUN</textPath>
+        </text>
+      )}
+      <g stroke={c.disc} strokeWidth={0.8} strokeLinejoin="round" paintOrder="stroke">
+        {map.names.map((l) => <text key={l.name} x={l.x} y={l.y} fill={c.names} fillOpacity={0.9} fontFamily={SERIF} fontWeight={500} fontSize={4.2} letterSpacing={0.75} textAnchor="middle">{l.name.toUpperCase()}</text>)}
+        {map.starNames.map((l) => <text key={l.name} x={l.x} y={l.y} fill={c.text} fontFamily={SERIF} fontStyle="italic" fontWeight={600} fontSize={4.4} textAnchor={l.anchor}>{l.name}</text>)}
+        {map.solar.map((l) => <text key={l.name} x={l.x} y={l.y} fill={c.planet} fontFamily={SERIF} fontStyle="italic" fontWeight={700} fontSize={5} textAnchor={l.anchor}>{l.name}</text>)}
+        {map.moonName.map((l) => <text key={l.name} x={l.x} y={l.y} fill={c.text} fontFamily={SERIF} fontStyle="italic" fontWeight={700} fontSize={5} textAnchor={l.anchor}>{l.name}</text>)}
+      </g>
+      {map.moonAt && face && <image href={face} x={map.moonAt[0] - 3.8} y={map.moonAt[1] - 3.8} width={7.6} height={7.6} />}
+      {map.dots.map((b) => <circle key={b.body} cx={b.x} cy={b.y} r={1.35} fill={c.planet} stroke={c.disc} strokeWidth={0.4} />)}
+    </>
+  );
+}
+
+export function Atlas({ p, sky, band, moon, id, print }: { p: Poster; sky: SkyData | null; band: string | null; moon: ImageData | null; id: string; print: boolean }) {
+  const { t, lat, style, tz } = p;
+  const { w: W, h: H } = SIZES[p.size], { R, cx, cy } = discOf(p);
+  const c = LOOK[style], night = style === "night";
+
+  const map = useSkyMap(p, sky, R, style);
 
   const moons = useMemo(() => {
     const day = new Intl.DateTimeFormat("en-GB", { timeZone: tz, day: "numeric" });
@@ -241,28 +289,7 @@ export function Atlas({ p, sky, band, moon, id, print }: { p: Poster; sky: SkyDa
         <circle r={R} fill={c.disc} />
         <g clipPath={`url(#${id})`}>
           {band && <image href={band} x={-R} y={-R} width={2 * R} height={2 * R} />}
-          {map && (
-            <>
-              <path d={map.grid} fill="none" stroke={c.line} strokeOpacity={night ? 0.3 : 0.28} strokeWidth={0.13} />
-              <path id={`${id}e`} d={map.sun} fill="none" stroke={c.planet} strokeOpacity={0.85} strokeWidth={0.28} strokeDasharray="1.7 1.3" />
-              <path d={map.lines} fill="none" stroke={c.line} strokeOpacity={c.lineOpacity + 0.12} strokeWidth={0.3} strokeLinecap="round" />
-              {map.steps.map(([size, d]) => <path key={size} d={d} fill={c.star} fillOpacity={size < 0.4 ? 0.75 : 1} />)}
-              <BrightStars list={map.bright} night={night} halo={`${id}g`} />
-              {map.sunAt != null && (
-                <text fill={c.planet} stroke={c.disc} strokeWidth={0.9} strokeLinejoin="round" paintOrder="stroke" fontFamily={SERIF} fontWeight={600} fontSize={3.9} letterSpacing={0.9} dy={-1.3}>
-                  <textPath href={`#${id}e`} startOffset={`${map.sunAt * 100}%`}>PATH OF THE SUN</textPath>
-                </text>
-              )}
-              <g stroke={c.disc} strokeWidth={0.8} strokeLinejoin="round" paintOrder="stroke">
-                {map.names.map((l) => <text key={l.name} x={l.x} y={l.y} fill={c.names} fillOpacity={0.9} fontFamily={SERIF} fontWeight={500} fontSize={4.2} letterSpacing={0.75} textAnchor="middle">{l.name.toUpperCase()}</text>)}
-                {map.starNames.map((l) => <text key={l.name} x={l.x} y={l.y} fill={c.text} fontFamily={SERIF} fontStyle="italic" fontWeight={600} fontSize={4.4} textAnchor={l.anchor}>{l.name}</text>)}
-                {map.solar.map((l) => <text key={l.name} x={l.x} y={l.y} fill={c.planet} fontFamily={SERIF} fontStyle="italic" fontWeight={700} fontSize={5} textAnchor={l.anchor}>{l.name}</text>)}
-                {map.moonName.map((l) => <text key={l.name} x={l.x} y={l.y} fill={c.text} fontFamily={SERIF} fontStyle="italic" fontWeight={700} fontSize={5} textAnchor={l.anchor}>{l.name}</text>)}
-              </g>
-              {map.moonAt && now.url && <image href={now.url} x={map.moonAt[0] - 3.8} y={map.moonAt[1] - 3.8} width={7.6} height={7.6} />}
-              {map.dots.map((b) => <circle key={b.body} cx={b.x} cy={b.y} r={1.35} fill={c.planet} stroke={c.disc} strokeWidth={0.4} />)}
-            </>
-          )}
+          {map && <SkyMap map={map} look={style} id={id} halo={`${id}g`} face={now.url} />}
         </g>
         <g fill="none" stroke={c.ring}>
           <circle r={R} strokeWidth={0.6} />

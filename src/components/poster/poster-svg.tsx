@@ -1,19 +1,20 @@
 "use client";
 
 /**
- * The poster itself, drawn in millimetres: the "Simple" design here, the others in poster-atlas.tsx and
- * poster-full.tsx. Everything is vector except the Milky Way's glow, so the same component is
+ * The poster itself, drawn in millimetres: the "Simple" design here, the others in poster-atlas.tsx,
+ * poster-words.tsx and poster-full.tsx. Everything is vector except the Milky Way's glow, so the same component is
  * the preview, the cart thumbnail and the print file. The map shows the whole sky overhead: the zenith in the centre,
  * the horizon at the rim, north up and east on the left, as when lying on your back.
  */
 import { Body, Illumination, Observer, Rotation_EQJ_HOR } from "astronomy-engine";
-import { useEffect, useMemo, useState } from "react";
-import { coords, discOf, posterDate, SIZES, type Poster } from "@/lib/poster";
+import { useEffect, useId, useMemo, useState } from "react";
+import { coords, discOf, discStyle, ems, posterDate, SIZES, type Poster } from "@/lib/poster";
 import { raDecToVec } from "@/lib/sky-math";
 import { altAz } from "@/lib/tonight";
 import { serif } from "./fonts";
 import { Atlas } from "./poster-atlas";
 import { FullSky } from "./poster-full";
+import { Bold, Dome } from "./poster-words";
 
 const D2R = Math.PI / 180;
 export type SkyData = { stars: number[][]; lines: number[][]; labels: [number, number, string, number][] };
@@ -97,18 +98,19 @@ export const LOOK = {
   paper: { page: "#fbf8f1", disc: "#fbf8f1", star: "#182040", line: "#5a6a9a", lineOpacity: 0.5, ring: "#182040", text: "#182040", soft: "#5d6275", planet: "#a8691a", names: "#3d4a78" },
 } as const;
 
-/** Rough width of a text in ems, on the generous side, to keep long ones inside the poster. */
-export const ems = (s: string) => [...s].reduce((n, ch) => n + (/[ .,'’:;!|iljtfrI()-]/.test(ch) ? 0.34 : /[mwMW@%—]/.test(ch) ? 0.92 : /[A-Z0-9]/.test(ch) || ch > "\u2e80" ? 0.7 : 0.57), 0);
-
 export const PLANETS = [Body.Mercury, Body.Venus, Body.Mars, Body.Jupiter, Body.Saturn];
+
+const RICH = { atlas: Atlas, bold: Bold, dome: Dome, full: FullSky };
+/** Width of the Milky Way's picture, on the page and in print: larger where the sky is. */
+const GLOW = { bold: [760, 2400], atlas: [640, 2200], dome: [860, 2800], full: [1000, 3200], simple: [640, 2200] };
 
 export function PosterSvg({ poster: p, print = false, className, onReady }: { poster: Poster; print?: boolean; className?: string; onReady?: () => void }) {
   const [sky, setSky] = useState<SkyData | null>(null);
   const [failed, setFailed] = useState(false);
   const [band, setBand] = useState<{ key: string; url: string } | null>(null);
   const [moon, setMoon] = useState<ImageData | null>(null);
-  const { t, lat, lon, style } = p;
-  const key = `${t},${lat},${lon},${style},${p.design}`, rich = p.design !== "simple", full = p.design === "full";
+  const { t, lat, lon, style } = p, id = `poster${useId().replace(/\W/g, "")}`;
+  const key = `${t},${lat},${lon},${style},${p.design}`, rich = p.design !== "simple", ink = discStyle(p) === "paper", px = GLOW[p.design][print ? 1 : 0];
 
   useEffect(() => {
     let live = true;
@@ -123,14 +125,14 @@ export function PosterSvg({ poster: p, print = false, className, onReady }: { po
     // waits a moment, so that dragging through times stays smooth
     const id = setTimeout(() => {
       loadGlow().then((src) => {
-        if (live) setBand({ key, url: paintGlow(src, frame({ t, lat, lon }), print ? (full ? 3200 : 2200) : full ? 1000 : 640, style === "paper") });
+        if (live) setBand({ key, url: paintGlow(src, frame({ t, lat, lon }), px, ink) });
       }, () => live && setFailed(true));
     }, print ? 0 : 120);
     return () => {
       live = false;
       clearTimeout(id);
     };
-  }, [key, t, lat, lon, style, print, full]);
+  }, [key, t, lat, lon, ink, print, px]);
   const ready = !!sky && band?.key === key && (!rich || !!moon);
   useEffect(() => {
     if (ready) onReady?.();
@@ -196,18 +198,18 @@ export function PosterSvg({ poster: p, print = false, className, onReady }: { po
   const titleSize = fit(p.title, 31), noteSize = fit(p.note, 12.5);
   const webbLine = p.webb && `That day, the Webb telescope looked at ${p.webb}`;
   const top = cy + R + 34, foot = H - (webbLine ? 38 : 25);
-  const id = `poster-${key.replace(/[^\w]/g, "")}-${print ? "p" : "s"}`;
   const caption = `${p.title ? `${p.title}. ` : ""}The sky over ${p.place} on ${posterDate(p)}`;
 
   const missing = <text x={cx} y={cy} fill={c.soft} fontSize={5} textAnchor="middle">{failed ? "The stars could not be loaded. Reload the page." : "Placing the stars…"}</text>;
-  const Rich = full ? FullSky : Atlas;
-  if (rich)
+  if (p.design !== "simple") {
+    const Rich = RICH[p.design];
     return (
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio={print ? "xMidYMid slice" : undefined} role="img" aria-label={caption} className={className} style={{ fontFamily: "var(--font-geist), sans-serif", display: "block" }}>
         <Rich p={p} sky={sky} band={band?.key === key ? band.url : null} moon={moon} id={id} print={print} />
         {!sky && missing}
       </svg>
     );
+  }
   return (
     <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio={print ? "xMidYMid slice" : undefined} role="img" aria-label={caption} className={className} style={{ fontFamily: "var(--font-geist), sans-serif", display: "block" }}>
       <rect width={W} height={H} fill={c.page} />

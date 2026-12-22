@@ -6,7 +6,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { posterDate, SIZES, type Poster } from "@/lib/poster";
+import { discOf, discStyle, posterDate, SIZES, type Poster } from "@/lib/poster";
 import { serif } from "./fonts";
 import { PosterSvg } from "./poster-svg";
 
@@ -67,7 +67,7 @@ export function PosterPreview({ poster, px = 640, className }: { poster: Poster;
   const canvas = useRef<HTMLCanvasElement>(null);
   const [off] = useState(() => document.createElement("div"));
   const { w, h } = SIZES[poster.size];
-  const H = Math.round((px * h) / w), dark = poster.style === "night";
+  const H = Math.round((px * h) / w), dark = poster.style === "night", { R, cx, cy } = discOf(poster), darkSky = discStyle(poster) === "night";
 
   useEffect(() => {
     let live = true, timer = 0;
@@ -88,7 +88,17 @@ export function PosterPreview({ poster, px = 640, className }: { poster: Poster;
         const g = c.getContext("2d")!;
         g.imageSmoothingQuality = "high";
         g.drawImage(img, 0, 0, px, H);
-        watermark(g, px, H, dark);
+        // the marks have to show on the sheet and on the sky, which may be a dark one on light paper or the reverse
+        const sky = new Path2D(), sheet = new Path2D(), k = px / w;
+        sky.arc(cx * k, cy * k, R * k, 0, 2 * Math.PI);
+        sheet.rect(0, 0, px, H);
+        sheet.addPath(sky);
+        for (const [area, light] of [[sheet, dark], [sky, darkSky]] as const) {
+          g.save();
+          g.clip(area, "evenodd");
+          watermark(g, px, H, light);
+          g.restore();
+        }
       } catch {
         // a newer version is on its way, or the browser refused this one: the last picture stays
       } finally {
@@ -107,7 +117,7 @@ export function PosterPreview({ poster, px = 640, className }: { poster: Poster;
       clearTimeout(timer);
       watch.disconnect();
     };
-  }, [off, px, H, dark]);
+  }, [off, px, w, H, dark, darkSky, R, cx, cy]);
 
   return (
     <>
