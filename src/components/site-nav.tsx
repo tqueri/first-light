@@ -95,13 +95,14 @@ export function SiteNav() {
       </nav>
 
       {open && (
-        <div className="border-t border-line bg-ink/95 px-5 pb-8 pt-4 backdrop-blur-xl lg:hidden">
+        // the header is fixed, so a menu taller than the screen has to scroll by itself (dvh: without the browser's bars)
+        <div className="max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain border-t border-line bg-ink/95 px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur-xl lg:hidden">
           <ul className="flex flex-col">
             {NAV.map((item, i) => (
               <li key={item.href} className="border-b border-line">
-                <Link href={item.href} className="flex items-baseline gap-4 py-4">
+                <Link href={item.href} onClick={() => setOpenOn(null)} className="flex items-baseline gap-4 py-2.5">
                   <span className="font-mono text-[10px] text-gold">{String(i + 1).padStart(2, "0")}</span>
-                  <span className="text-2xl font-light tracking-tight">{item.label}</span>
+                  <span className="text-xl font-light tracking-tight">{item.label}</span>
                   <span className="ml-auto hidden text-xs text-muted sm:block">{item.blurb}</span>
                 </Link>
               </li>
