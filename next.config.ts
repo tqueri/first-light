@@ -14,7 +14,8 @@ const nextConfig: NextConfig = {
     ],
     // MAST previews can be 14k px wide; give the optimizer room.
     minimumCacheTTL: 60 * 60 * 24 * 30,
-    qualities: [60, 75, 85, 90],
+    // 97: the wall behind the poster on the home page, stretched over the whole screen, keeps its grain
+    qualities: [60, 75, 85, 90, 97],
   },
   turbopack: {
     rules: {

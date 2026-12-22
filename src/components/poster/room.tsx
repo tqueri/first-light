@@ -15,7 +15,7 @@ export const ROOMS = {
 } as const;
 export type RoomKey = keyof typeof ROOMS;
 
-export function Room({ room, sizes, priority, still, className, children }: { room: RoomKey; sizes: string; /** holds the poster flat, see alive.tsx */ still?: boolean; priority?: boolean; className?: string; children: ReactNode }) {
+export function Room({ room, sizes, quality = 90, priority, still, className, children }: { room: RoomKey; sizes: string; quality?: number; /** holds the poster flat, see alive.tsx */ still?: boolean; priority?: boolean; className?: string; children: ReactNode }) {
   const r = ROOMS[room], tall = (r.mm * r.h) / r.w;
   const cover = `max(100cqw / ${r.mm}, 100cqh / ${tall.toFixed(1)}) * var(--zoom, 1)`;
   const world: CSSProperties & Record<"--mm", string> = {
@@ -28,7 +28,7 @@ export function Room({ room, sizes, priority, still, className, children }: { ro
   return (
     <div className={className} style={{ containerType: "size", overflow: "hidden", isolation: "isolate", background: r.wall }}>
       <div className="absolute" style={world}>
-        <Image src={`/images/rooms/${room}.webp`} alt="" fill sizes={sizes} preload={priority} className="object-cover" />
+        <Image src={`/images/rooms/${room}.jpg`} alt="" fill sizes={sizes} quality={quality} preload={priority} className="object-cover" />
         <div className="absolute -translate-x-1/2 -translate-y-1/2" style={{ left: `${r.x * 100}%`, top: `${r.y * 100}%`, filter: `brightness(${r.dim})` }}>
           <Alive still={still}>
             {children}
