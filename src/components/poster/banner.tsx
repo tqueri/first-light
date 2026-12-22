@@ -15,7 +15,7 @@ export function PosterBanner() {
     <section data-stage className="relative flex min-h-svh flex-col overflow-hidden bg-ink lg:justify-center">
       {/* on a phone the wall takes the height that the words leave, and fades out behind them */}
       <div className="relative min-h-[236px] flex-1 lg:absolute lg:inset-0">
-        <Room room="evening" priority quality={97} sizes="(min-width: 1024px) max(108vw, 192vh), 280vw" className="absolute inset-x-0 -bottom-24 top-0 [--ax:.42] [--ay:.46] [--zoom:1.4] lg:bottom-0 lg:[--ax:.68] lg:[--ay:.42] lg:[--zoom:1.08]">
+        <Room room="evening" priority quality={97} sizes="(min-width: 1024px) max(108vw, 202vh), 280vw" className="absolute inset-x-0 -bottom-24 top-0 [--ax:.42] [--ay:.46] [--zoom:1.4] lg:bottom-0 lg:[--ax:.68] lg:[--ay:.42] lg:[--zoom:1.08]">
           <Framed size="12x18" frame="black" sweep>
             <Image src={met} placeholder="blur" alt="A framed star map poster titled The night we met: the sky over New York on 4 October 2019" sizes="(min-width: 1024px) 24vw, 220px" preload className="block h-full w-full" />
           </Framed>
