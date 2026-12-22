@@ -67,7 +67,7 @@ export function SiteNav() {
                     active ? "text-fg" : "text-muted hover:text-fg",
                   )}
                 >
-                  <span className="font-mono text-[9px] text-dim group-hover:text-gold">
+                  <span className="hidden font-mono text-[9px] text-dim group-hover:text-gold xl:inline">
                     {String(i + 1).padStart(2, "0")}
                   </span>
                   {item.label}

@@ -30,6 +30,7 @@
     "@anthropic-ai/sdk": "^1.16.0",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
+    "astronomy-engine": "2.1.19",
     "clsx": "^2.1.1",
     "lucide-react": "^1.77.0",
     "motion": "^14.14.0",

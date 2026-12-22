@@ -19,6 +19,7 @@ const CARD_IMAGES: Record<string, { src: string; position?: string; raw?: boolea
   "/scale": { src: esaImage("weic2216b", "screen"), position: "50% 30%" },
   "/sky": { src: "/images/sky-card.jpg", position: "50% 45%" },
   "/atlas": { src: esaImage("weic2316a", "screen"), position: "50% 40%" },
+  "/tonight": { src: "/images/tonight-card.jpg", position: "50% 60%" },
   "/replay": { src: "/images/replay-card.jpg", position: "40% 50%" },
   "/findings": { src: "/images/findings-card.jpg", position: "50% 50%" },
   "/gallery": { src: esaImage("weic2205a", "screen"), position: "60% 50%" },

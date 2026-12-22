@@ -1,6 +1,7 @@
 export const NAV = [
   { href: "/scale", label: "Scale", blurb: "From Earth to the edge of the observable universe" },
   { href: "/sky", label: "Sky", blurb: "Every public Webb observation and Roman's wide pictures, on the real sky" },
+  { href: "/tonight", label: "Tonight", blurb: "The sky above you this evening, and what to look for" },
   { href: "/replay", label: "Replay", blurb: "The whole mission in minutes: where Webb turned, and what it saw" },
   { href: "/atlas", label: "Atlas", blurb: "What everything out there is, from asteroids to dark energy" },
   { href: "/findings", label: "Findings", blurb: "Original discoveries from the whole archive" },
